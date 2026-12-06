@@ -1,0 +1,54 @@
+// Copyright (C) 2017-2023 Smart code 203358507
+
+@import (reference) '~stremio/common/screen-sizes.less';
+
+:import('~stremio/components/ModalDialog/styles.less') {
+    password-reset-modal-content: modal-dialog-content;
+    cancel-button-label: label;
+}
+
+.password-reset-modal-container {
+    .password-reset-modal-content {
+        width: 30rem;
+
+        .credentials-text-input {
+            width: 100%;
+            padding: 1rem;
+            border-radius: var(--border-radius);
+            outline-offset: calc(-1 * var(--focus-outline-size));
+            color: var(--foreground-color-primary);
+            background: var(--surface-background-color);
+            
+            &:hover, &:focus {
+                outline: var(--focus-outline-size) solid var(--surface-background-color);
+            }
+        }
+    }
+
+    .error-message {
+        font-size: 1.1rem;
+        margin-top: 2rem;
+        text-align: center;
+        color: var(--danger-color);
+    }
+
+    .cancel-button {
+        background-color: transparent;
+
+        &:hover, &:focus {
+            outline-color: var(--foreground-color-primary);
+        }
+
+        .cancel-button-label {
+            color: var(--foreground-color-primary);
+        }
+    }
+}
+
+@media only screen and (max-width: @minimum) {
+    .password-reset-modal-container {
+        .password-reset-modal-content {
+            width: auto;
+        }
+    }
+}

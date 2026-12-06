@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: almio-party-sync-server
+    runtime: node
+    plan: free
+    rootDir: party-sync-server
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health

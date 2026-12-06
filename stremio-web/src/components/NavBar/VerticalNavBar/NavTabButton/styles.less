@@ -1,0 +1,102 @@
+// Copyright (C) 2017-2024 Smart code 203358507
+
+@import (reference) '~stremio/common/screen-sizes.less';
+
+.nav-tab-button-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.75rem;
+
+    &:focus-visible {
+        outline: var(--focus-outline-size) solid var(--foreground-color-primary);
+        outline-offset: calc(-1 * var(--focus-outline-size));
+
+        .label {
+            opacity: 0.6;
+        }
+
+        &:global(.selected) .label {
+            opacity: 1;
+        }
+    }
+
+    @media (pointer: fine) {
+        &:hover {
+            background-color: var(--surface-background-color);
+
+            .label {
+                opacity: 0.6;
+            }
+
+            &:global(.selected) {
+                .label {
+                    opacity: 1;
+                }
+            }
+        }
+    }
+
+    &:global(.selected) {
+        .icon {
+            opacity: 1;
+        }
+
+        .icon, .label {
+            color: var(--accent-background-color);
+        }
+    }
+
+    .icon, .logo {
+        flex: none;
+        width: 2.2rem;
+        height: 2.2rem;
+        margin-bottom: 0.5rem;
+    }
+
+    .icon {
+        color: var(--foreground-color-primary);
+        opacity: 0.35;
+    }
+
+    .label {
+        flex: none;
+        position: relative;
+        max-width: 100%;
+        max-height: 2.4em;
+        padding: 0 0.5rem;
+        font-size: 0.8rem;
+        font-weight: 500;
+        letter-spacing: 0.01rem;
+        text-align: center;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        color: var(--foreground-color-primary);
+        opacity: 0;
+    }
+}
+
+@media only screen and (max-width: @minimum) {
+    .nav-tab-button-container {
+        .label {
+            opacity: 0.6;
+        }
+
+        &:global(.selected) {
+            .label {
+                opacity: 1;
+            }
+        }
+    }
+}
+
+@media (pointer: coarse) {
+    .nav-tab-button-container {
+        transition: scale 100ms ease-out;
+
+        &:active {
+            scale: 0.9;
+        }
+    }
+}

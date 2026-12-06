@@ -1,0 +1,19 @@
+# Dependencies & build artifacts
+**/node_modules/
+stremio-web/build/
+party-sync-cloudflare/.wrangler/
+desktop-almio/target/
+desktop-almio/dist/
+
+# Large extracted or unused architecture binaries (>50MB; libmpv-2_x64.zip auto-extracts during build.rs)
+desktop-almio/libmpv-2.dll
+desktop-almio/bin-arm64/
+desktop-almio/mpv-arm64/
+desktop-almio/libmpv-2_arm64.zip
+
+# Environment, logs, and OS files
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
