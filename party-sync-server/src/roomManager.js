@@ -4,6 +4,7 @@ import {
     MAX_ROOM_PEERS,
     estimatePositionMs,
     generateRoomCode,
+    mediaIdentityKey,
     normalizeRoomCode,
     sanitizeChat,
     sanitizeMedia,
@@ -244,9 +245,9 @@ export class RoomManager {
         if (!media) return;
 
         const now = Date.now();
-        const sameStream =
-            room.media &&
-            room.media.playerPath === media.playerPath;
+        const sameStream = Boolean(
+            room.media && mediaIdentityKey(room.media) === mediaIdentityKey(media)
+        );
 
         room.media = media;
         if (!sameStream) {

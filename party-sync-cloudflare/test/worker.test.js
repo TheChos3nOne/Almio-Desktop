@@ -211,6 +211,30 @@ test('Cloudflare Durable Objects PartySync end-to-end flow', async () => {
         assert.equal(forced.room.playback.positionMs, 30000);
         assert.equal(forced.room.playback.status, 'playing');
 
+        // Debrid URL sanitization strips private API keys and exposes public infoHash + fileIdx
+        hostClient.ws.send(
+            JSON.stringify({
+                type: 'media_change',
+                media: {
+                    streamUrl:
+                        'https://torrentio.strem.fun/resolve/realdebrid/SECRET_API_KEY_12345/0123456789abcdef0123456789abcdef01234567/2/episode.mkv',
+                    playerPath:
+                        '/player/encoded/https%3A%2F%2Ftorrentio.strem.fun%2Frealdebrid%3DSECRET_API_KEY_12345%2Fmanifest.json',
+                    detailPath: '/detail/series/tt0944947/tt0944947:1:2',
+                    title: 'Debrid Episode',
+                },
+            })
+        );
+        const debridMedia = await guestClient.nextMessage(
+            (m) => m.type === 'room_state' && m.room.media?.title === 'Debrid Episode'
+        );
+        assert.equal(debridMedia.room.media.streamUrl, null);
+        assert.equal(debridMedia.room.media.playerPath, null);
+        assert.equal(debridMedia.room.media.isDebridSanitized, true);
+        assert.equal(debridMedia.room.media.streamHash, '0123456789abcdef0123456789abcdef01234567');
+        assert.equal(debridMedia.room.media.fileIdx, 2);
+        assert.ok(!JSON.stringify(debridMedia).includes('SECRET_API_KEY_12345'));
+
         // Chat
         guestClient.ws.send(JSON.stringify({ type: 'chat_message', text: 'Cloudflare works!' }));
         const hostChat = await hostClient.nextMessage((m) => m.type === 'chat_message');

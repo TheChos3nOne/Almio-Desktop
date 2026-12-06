@@ -5,6 +5,7 @@ import {
     ROOM_CODE_LENGTH,
     estimatePositionMs,
     generateRoomCode,
+    mediaIdentityKey,
     normalizeRoomCode,
     sanitizeChat,
     sanitizeMedia,
@@ -436,7 +437,9 @@ export class PartyRoom extends DurableObject {
                 const media = sanitizeMedia(rawMedia);
                 if (!media) return;
 
-                const sameStream = room.media && room.media.playerPath === media.playerPath;
+                const sameStream = Boolean(
+                    room.media && mediaIdentityKey(room.media) === mediaIdentityKey(media)
+                );
                 room.media = media;
                 if (!sameStream) {
                     const initialStatus = rawMedia?.initialStatus === 'playing' ? 'playing' : 'paused';

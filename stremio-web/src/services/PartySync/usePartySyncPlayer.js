@@ -4,6 +4,7 @@
 const React = require('react');
 const { useLocation } = require('react-router');
 const { usePartySync } = require('./PartySyncContext');
+const { buildSafeMediaPayload, getMediaIdentityKey } = require('./mediaSanitizer');
 
 const SUPPRESS_OUTGOING_MS = 1500;
 const HARD_SEEK_SUPPRESS_MS = 2500;
@@ -221,23 +222,19 @@ const usePartySyncPlayer = ({ video, player }) => {
         };
     }, [streamLoaded, room?.code, locationPath, clearPostLoadAlignTimers]);
 
-    // 1. Host broadcasts current media path to room (and live state if already playing)
+    // 1. Host broadcasts sanitized media metadata to room (and live state if already playing)
     React.useEffect(() => {
         if (!room?.code || !room.isHost || !locationPath.startsWith('/player/') || !sendMediaChange) return;
         if (!player?.selected) return;
 
-        const key = `${room.code}:${locationPath}`;
+        const mediaPayload = buildSafeMediaPayload({ player, locationPath });
+        const mediaKey = getMediaIdentityKey(mediaPayload);
+        if (!mediaPayload || !mediaKey) return;
+
+        const key = `${room.code}:${mediaKey}`;
         if (lastBroadcastPathRef.current === key) return;
         lastBroadcastPathRef.current = key;
 
-        const mediaPayload = {
-            playerPath: locationPath,
-            title: player.title || 'Shared Stream',
-            metaId: player.selected?.metaRequest?.path?.id || null,
-            videoId: player.selected?.streamRequest?.path?.id || null,
-            streamHash: player.selected?.stream?.infoHash || null,
-            streamName: player.selected?.stream?.name || null,
-        };
         if (streamLoaded) {
             mediaPayload.initialStatus = videoStateRef.current.paused === false ? 'playing' : 'paused';
             mediaPayload.initialPositionMs = getLiveTimeMs();
