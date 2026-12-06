@@ -11,6 +11,17 @@ $stageDir = Join-Path $distRoot 'Almio'
 $webuiDest = Join-Path $stageDir 'webui'
 $zipPath = Join-Path $distRoot 'Almio-Desktop-win-x64.zip'
 $releaseExe = Join-Path $root 'target\x86_64-pc-windows-msvc\release\Almio.exe'
+$cargoTomlPath = Join-Path $root 'Cargo.toml'
+$issPath = Join-Path $root 'setup\Almio.iss'
+
+$appVersion = '1.0.1'
+if (Test-Path $cargoTomlPath) {
+    $verLine = Select-String -Path $cargoTomlPath -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1
+    if ($verLine) {
+        $appVersion = $verLine.Matches[0].Groups[1].Value
+    }
+}
+$setupExePath = Join-Path $distRoot "Almio-Desktop-Setup-v$appVersion-win-x64.exe"
 
 function Import-VsDevEnv {
     $hasRc = Get-Command rc.exe -ErrorAction SilentlyContinue
@@ -52,7 +63,7 @@ Push-Location $root
 try {
     if (-not $SkipBuild) {
         Import-VsDevEnv
-        Write-Host "[1/4] Building Almio.exe (release x86_64-pc-windows-msvc)..." -ForegroundColor Cyan
+        Write-Host "[1/5] Building Almio.exe (release x86_64-pc-windows-msvc)..." -ForegroundColor Cyan
         cargo build --release --target x86_64-pc-windows-msvc
         if ($LASTEXITCODE -ne 0) {
             throw "cargo build failed with exit code $LASTEXITCODE"
@@ -63,12 +74,15 @@ try {
         throw "Release binary not found at $releaseExe"
     }
 
-    Write-Host "[2/4] Preparing clean portable folder at $stageDir..." -ForegroundColor Cyan
+    Write-Host "[2/5] Preparing clean portable folder at $stageDir..." -ForegroundColor Cyan
     if (Test-Path $stageDir) {
         Remove-Item -Recurse -Force $stageDir
     }
     if (Test-Path $zipPath) {
         Remove-Item -Force $zipPath
+    }
+    if (Test-Path $setupExePath) {
+        Remove-Item -Force $setupExePath
     }
     New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
     New-Item -ItemType Directory -Path $webuiDest -Force | Out-Null
@@ -83,7 +97,7 @@ try {
     Copy-Item -Path (Join-Path $root 'server.js') -Destination (Join-Path $stageDir 'server.js') -Force
     Copy-Item -Path (Join-Path $root 'bin\*') -Destination $stageDir -Recurse -Force
 
-    Write-Host "[3/4] Bundling PartySync WebUI assets (excluding service worker & sourcemaps)..." -ForegroundColor Cyan
+    Write-Host "[3/5] Bundling PartySync WebUI assets (excluding service worker & sourcemaps)..." -ForegroundColor Cyan
     $sourceRootLen = $webBuildDir.TrimEnd('\').Length + 1
     Get-ChildItem -Path $webBuildDir -Recurse -File | ForEach-Object {
         $name = $_.Name
@@ -129,7 +143,7 @@ foreach ($lnkPath in $targets) {
 '@
     Set-Content -Path (Join-Path $stageDir 'Create-Desktop-Shortcut.ps1') -Value $shortcutScript -Encoding UTF8
 
-    Write-Host "[4/4] Creating portable archive $zipPath..." -ForegroundColor Cyan
+    Write-Host "[4/5] Creating portable archive $zipPath..." -ForegroundColor Cyan
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory(
         $stageDir,
@@ -138,10 +152,34 @@ foreach ($lnkPath in $targets) {
         $true
     )
 
+    Write-Host "[5/5] Building Windows installer..." -ForegroundColor Cyan
+    $isccCandidates = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+        'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+        'C:\Program Files\Inno Setup 6\ISCC.exe'
+    )
+    $isccExe = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $isccExe) {
+        $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+        if ($isccCmd) { $isccExe = $isccCmd.Source }
+    }
+
+    if ($isccExe -and (Test-Path $issPath)) {
+        & $isccExe "/DMyAppVersion=$appVersion" $issPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compiler failed with exit code $LASTEXITCODE"
+        }
+    } else {
+        Write-Warning "Inno Setup 6 (ISCC.exe) not found; skipped installer build."
+    }
+
     Write-Host ""
     Write-Host "Packaged Almio Desktop successfully!" -ForegroundColor Green
     Write-Host "  Portable folder : $stageDir"
     Write-Host "  Portable zip    : $zipPath"
+    if (Test-Path $setupExePath) {
+        Write-Host "  Installer       : $setupExePath"
+    }
 }
 finally {
     Pop-Location
