@@ -225,8 +225,11 @@ const usePartySyncPlayer = ({ video, player }) => {
             prevBufferingRef.current = false;
         } else {
             activeNudgeRateRef.current = null;
+            if (!room?.media) {
+                lastBroadcastPathRef.current = null;
+            }
         }
-    }, [room?.code, locationPath, clearPostLoadAlignTimers, setPlaybackSpeed]);
+    }, [room?.code, room?.media, locationPath, clearPostLoadAlignTimers, setPlaybackSpeed]);
 
     React.useEffect(() => {
         if (!streamLoaded || !room?.code) {

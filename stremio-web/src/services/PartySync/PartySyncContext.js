@@ -16,6 +16,7 @@ const ROOM_NOTICE_KINDS = [
     'peer_left',
     'host_changed',
     'media_change',
+    'media_cleared',
     'buffering',
     'buffer_ready',
     'force_sync',
@@ -116,6 +117,24 @@ const PartySyncProvider = ({ children }) => {
 
     const locationPathRef = React.useRef(`${location.pathname}${location.search}`);
     locationPathRef.current = `${location.pathname}${location.search}`;
+    const lastNonPlayerPathRef = React.useRef(
+        location.pathname.startsWith('/player/') ? '/' : (`${location.pathname}${location.search}` || '/')
+    );
+    const prevLocationPathRef = React.useRef(`${location.pathname}${location.search}`);
+
+    React.useEffect(() => {
+        const currentPath = `${location.pathname}${location.search}`;
+        const prevPath = prevLocationPathRef.current;
+        if (!location.pathname.startsWith('/player/')) {
+            lastNonPlayerPathRef.current = currentPath || '/';
+        }
+        if (prevPath.startsWith('/player/') && !location.pathname.startsWith('/player/')) {
+            if (client.room?.isHost && client.room?.media) {
+                client.sendMediaChange(null);
+            }
+        }
+        prevLocationPathRef.current = currentPath;
+    }, [client, location.pathname, location.search]);
 
     const lastAutoNavigatedKeyRef = React.useRef(null);
     const navigationSeqRef = React.useRef(0);
@@ -236,9 +255,24 @@ const PartySyncProvider = ({ children }) => {
                 }
             }
 
-            // Auto-load same stream/episode when host changes media (or guest joins active party)
-            if (nextRoom && !nextRoom.isHost && nextRoom.media) {
-                navigateGuestToMedia(nextRoom.media, false);
+            // Auto-load same stream/episode when host changes media (or guest joins active party),
+            // and exit player while staying in party if host exits the stream
+            if (nextRoom && !nextRoom.isHost) {
+                if (nextRoom.media) {
+                    navigateGuestToMedia(nextRoom.media, false);
+                } else {
+                    lastAutoNavigatedKeyRef.current = null;
+                    if (notice?.kind === 'media_cleared' && locationPathRef.current.startsWith('/player/')) {
+                        navigationSeqRef.current += 1;
+                        toastRef.current?.show({
+                            type: 'info',
+                            title: 'PartySync',
+                            message: notice.text || 'Host exited the stream',
+                            timeout: 3500,
+                        });
+                        navigateRef.current(lastNonPlayerPathRef.current || '/', { replace: true });
+                    }
+                }
             }
         };
         const onSyncTick = (playback, seq) => {

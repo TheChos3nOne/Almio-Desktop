@@ -203,6 +203,16 @@ test('PartySync server end-to-end room, playback, buffering consensus, chat, and
         assert.equal(guestForced.room.playback.status, 'playing');
         assert.equal(guestForced.room.playback.playbackRate, 1);
 
+        // 6c. Host exits stream (media: null) -> room.media cleared & playback reset
+        hostClient.ws.send(JSON.stringify({ type: 'media_change', media: null }));
+        const guestCleared = await guestClient.nextMessage(
+            (m) => m.type === 'room_state' && m.room.lastEventKind === 'media_cleared'
+        );
+        assert.equal(guestCleared.room.media, null);
+        assert.equal(guestCleared.room.playback.status, 'paused');
+        assert.equal(guestCleared.room.playback.positionMs, 0);
+        assert.equal(guestCleared.notice?.kind, 'media_cleared');
+
         // 7. Chat message
         guestClient.ws.send(JSON.stringify({ type: 'chat_message', text: 'Ready!' }));
         const hostChat = await hostClient.nextMessage((m) => m.type === 'chat_message');

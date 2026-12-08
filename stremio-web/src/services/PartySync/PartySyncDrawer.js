@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 const React = require('react');
+const { useLocation } = require('react-router');
 const classnames = require('classnames');
 const { usePartySync } = require('./PartySyncContext');
 const styles = require('./styles');
@@ -14,6 +15,8 @@ const stopKeyPropagation = (event) => {
 };
 
 const PartySyncDrawer = () => {
+    const location = useLocation();
+    const inPlayer = location.pathname.startsWith('/player/');
     const partySync = usePartySync();
     const {
         connected,
@@ -238,13 +241,18 @@ const PartySyncDrawer = () => {
                                         >
                                             Sync Everyone to Me
                                         </button>
-                                    ) : room.media?.playerPath ? (
+                                    ) : room.media ? (
                                         <button
                                             type="button"
                                             className={styles['secondary-btn']}
-                                            onClick={() => syncToHost()}
+                                            onClick={() => {
+                                                if (!inPlayer) {
+                                                    closeDrawer();
+                                                }
+                                                syncToHost();
+                                            }}
                                         >
-                                            Sync to Host
+                                            {inPlayer ? 'Sync to Host' : 'Return to Stream'}
                                         </button>
                                     ) : null}
                                 </div>

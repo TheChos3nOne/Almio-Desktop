@@ -241,6 +241,31 @@ export class RoomManager {
             return;
         }
 
+        if (rawMedia === null) {
+            if (!room.media) return;
+            const now = Date.now();
+            room.media = null;
+            room.playback = {
+                status: 'paused',
+                positionMs: 0,
+                playbackRate: 1,
+                updatedAtServerMs: now,
+                resumeAfterBuffer: false,
+            };
+            this.clearAllBuffering(room);
+            room.seq += 1;
+            room.lastActorId = client.id;
+            room.lastEventKind = 'media_cleared';
+
+            this.broadcastRoomState(room, {
+                kind: 'media_cleared',
+                actorId: client.id,
+                actorName: client.name,
+                text: `${client.name} exited the stream`,
+            });
+            return;
+        }
+
         const media = sanitizeMedia(rawMedia);
         if (!media) return;
 

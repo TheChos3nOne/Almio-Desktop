@@ -434,6 +434,32 @@ export class PartyRoom extends DurableObject {
                 }
 
                 const rawMedia = msg.media;
+                if (rawMedia === null) {
+                    if (!room.media) return;
+                    room.media = null;
+                    room.playback = {
+                        status: 'paused',
+                        positionMs: 0,
+                        playbackRate: 1,
+                        updatedAtServerMs: now,
+                        resumeAfterBuffer: false,
+                    };
+                    this.clearAllBuffering(room, this.getActiveRoomSockets());
+                    await this.ctx.storage.deleteAlarm();
+                    room.seq += 1;
+                    room.lastActorId = peer.id;
+                    room.lastEventKind = 'media_cleared';
+                    this.saveRoom(room);
+
+                    this.broadcastRoomState(room, {
+                        kind: 'media_cleared',
+                        actorId: peer.id,
+                        actorName: peer.name,
+                        text: `${peer.name} exited the stream`,
+                    });
+                    break;
+                }
+
                 const media = sanitizeMedia(rawMedia);
                 if (!media) return;
 

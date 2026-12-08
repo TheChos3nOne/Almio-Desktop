@@ -235,6 +235,16 @@ test('Cloudflare Durable Objects PartySync end-to-end flow', async () => {
         assert.equal(debridMedia.room.media.fileIdx, 2);
         assert.ok(!JSON.stringify(debridMedia).includes('SECRET_API_KEY_12345'));
 
+        // Host exits stream (media: null) -> media cleared, playback reset, guests notified
+        hostClient.ws.send(JSON.stringify({ type: 'media_change', media: null }));
+        const clearedState = await guestClient.nextMessage(
+            (m) => m.type === 'room_state' && m.room.lastEventKind === 'media_cleared'
+        );
+        assert.equal(clearedState.room.media, null);
+        assert.equal(clearedState.room.playback.status, 'paused');
+        assert.equal(clearedState.room.playback.positionMs, 0);
+        assert.equal(clearedState.notice?.kind, 'media_cleared');
+
         // Chat
         guestClient.ws.send(JSON.stringify({ type: 'chat_message', text: 'Cloudflare works!' }));
         const hostChat = await hostClient.nextMessage((m) => m.type === 'chat_message');
