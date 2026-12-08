@@ -30,6 +30,9 @@ import type {
 
 const OPEN_SUBTITLES_ADDON_ID = 'org.stremio.opensubtitlesv3';
 const EXTERNAL_SUBTITLE_LOAD_ERROR = 70;
+const EXTERNAL_SUBTITLE_LOAD_TIMEOUT_MS = 12000;
+const MAX_AUTO_EXTERNAL_FALLBACKS = 3;
+const NON_DIALOGUE_TRACK_PATTERN = /\b(forced|signs?\s*(?:&|and|\/|\+)\s*songs?|songs?\s*(?:&|and|\/|\+)\s*signs?|signs?\s*only|songs?\s*only|commentary)\b/i;
 
 const withFallbackLabels = (tracks?: SubtitleTrack[] | null): SubtitleTrack[] => {
     if (!Array.isArray(tracks)) {
@@ -96,7 +99,12 @@ const findTrackByLanguage = (tracks: SubtitleTrack[], language?: string | null) 
         return undefined;
     }
 
-    return tracks.find((track) => normalizeLanguage(track.lang) === languageCode);
+    const matchingTracks = tracks.filter((track) => normalizeLanguage(track.lang) === languageCode);
+    if (matchingTracks.length <= 1) {
+        return matchingTracks[0];
+    }
+
+    return matchingTracks.find((track) => !track.label || !NON_DIALOGUE_TRACK_PATTERN.test(track.label)) ?? matchingTracks[0];
 };
 
 type SubtitleCandidate = {
@@ -136,8 +144,13 @@ const resolveCandidate = (
     candidate: SubtitleCandidate,
     subtitlesTracks: SubtitleTrack[],
     extraSubtitlesTracks: SubtitleTrack[],
+    excludedExternalIds?: ReadonlySet<string>,
 ) => {
-    const tracks = candidate.source === 'embedded' ? subtitlesTracks : extraSubtitlesTracks;
+    const rawTracks = candidate.source === 'embedded' ? subtitlesTracks : extraSubtitlesTracks;
+    const tracks = candidate.source === 'external' && excludedExternalIds && excludedExternalIds.size > 0 ?
+        rawTracks.filter((track) => !excludedExternalIds.has(track.id))
+        :
+        rawTracks;
     const track = candidate.id ?
         findTrackById(tracks, candidate.id)
         :
@@ -200,10 +213,11 @@ const resolveBestCandidate = (
     candidates: SubtitleCandidate[],
     subtitlesTracks: SubtitleTrack[],
     extraSubtitlesTracks: SubtitleTrack[],
+    excludedExternalIds?: ReadonlySet<string>,
 ): ResolvedSubtitleCandidate | undefined => {
     for (let rank = 0; rank < candidates.length; rank++) {
         const candidate = candidates[rank];
-        const track = resolveCandidate(candidate, subtitlesTracks, extraSubtitlesTracks);
+        const track = resolveCandidate(candidate, subtitlesTracks, extraSubtitlesTracks, excludedExternalIds);
         if (track) {
             return { source: candidate.source, rank, track };
         }
@@ -242,8 +256,10 @@ const useSubtitles = ({
     const settingsRef = useRef(settings);
     const trackSelectionLocked = useRef(false);
     const appliedTrack = useRef<{ id: string, source: SubtitleSource } | null>(null);
+    const failedExtraTrackIdsRef = useRef<Set<string>>(new Set());
     const [readyStream, setReadyStream] = useState<unknown | null>(null);
     const [loadingExtraSubtitleId, setLoadingExtraSubtitleId] = useState<string | null>(null);
+    const [failedExtraTracksVersion, setFailedExtraTracksVersion] = useState(0);
     const [syncTargetId, setSyncTargetId] = useState<string | null>(null);
     const manualDelay = typeof player.streamState?.subtitleDelay === 'number' ?
         player.streamState.subtitleDelay
@@ -376,6 +392,11 @@ const useSubtitles = ({
         });
     }, [streamStateChanged]);
 
+    const setEmbeddedSubtitlesTrack = useCallback((id: string | null) => {
+        setLoadingExtraSubtitleId(null);
+        setSubtitlesTrack(id);
+    }, [setSubtitlesTrack]);
+
     const setExtraSubtitlesTrack = useCallback((id: string | null) => {
         autoSyncSelectedId.current = null;
         if (id === null || videoRef.current.state.selectedExtraSubtitlesTrackId !== id) {
@@ -387,10 +408,10 @@ const useSubtitles = ({
     const disableSubtitles = useCallback(() => {
         trackSelectionLocked.current = true;
         appliedTrack.current = null;
-        setSubtitlesTrack(null);
+        setEmbeddedSubtitlesTrack(null);
         setExtraSubtitlesTrack(null);
         streamStateChanged({ subtitlesEnabled: false });
-    }, [streamStateChanged, setSubtitlesTrack, setExtraSubtitlesTrack]);
+    }, [streamStateChanged, setEmbeddedSubtitlesTrack, setExtraSubtitlesTrack]);
 
     const selectEmbeddedTrack = useCallback((track: SubtitleTrack | null) => {
         if (!track) {
@@ -400,10 +421,9 @@ const useSubtitles = ({
 
         trackSelectionLocked.current = true;
         appliedTrack.current = { id: track.id, source: 'embedded' };
-        setLoadingExtraSubtitleId(null);
-        setSubtitlesTrack(track.id);
+        setEmbeddedSubtitlesTrack(track.id);
         rememberTrack(track, true);
-    }, [disableSubtitles, rememberTrack, setSubtitlesTrack]);
+    }, [disableSubtitles, rememberTrack, setEmbeddedSubtitlesTrack]);
 
     const selectExtraTrack = useCallback((track: SubtitleTrack | null) => {
         if (!track) {
@@ -557,8 +577,37 @@ const useSubtitles = ({
     useEffect(() => {
         trackSelectionLocked.current = false;
         appliedTrack.current = null;
+        failedExtraTrackIdsRef.current.clear();
+        setFailedExtraTracksVersion(0);
         setLoadingExtraSubtitleId(null);
     }, [video.state.stream]);
+
+    useEffect(() => {
+        if (loadingExtraSubtitleId !== null && (
+            video.state.selectedSubtitlesTrackId !== null ||
+            video.state.selectedExtraSubtitlesTrackId !== loadingExtraSubtitleId
+        )) {
+            setLoadingExtraSubtitleId(null);
+        }
+    }, [loadingExtraSubtitleId, video.state.selectedExtraSubtitlesTrackId, video.state.selectedSubtitlesTrackId]);
+
+    useEffect(() => {
+        if (loadingExtraSubtitleId === null) {
+            return;
+        }
+
+        const timedOutId = loadingExtraSubtitleId;
+        const timeout = setTimeout(() => {
+            setLoadingExtraSubtitleId((id) => id === timedOutId ? null : id);
+            if (!trackSelectionLocked.current && failedExtraTrackIdsRef.current.size < MAX_AUTO_EXTERNAL_FALLBACKS) {
+                failedExtraTrackIdsRef.current.add(timedOutId);
+                appliedTrack.current = null;
+                setFailedExtraTracksVersion((version) => version + 1);
+            }
+        }, EXTERNAL_SUBTITLE_LOAD_TIMEOUT_MS);
+
+        return () => clearTimeout(timeout);
+    }, [loadingExtraSubtitleId]);
 
     useEffect(() => {
         if (trackSelectionLocked.current) {
@@ -570,7 +619,7 @@ const useSubtitles = ({
         if (subtitlesEnabled === false || (!subtitlesEnabled && settings.subtitlesLanguage === null && settings.secondarySubtitlesLanguage === null)) {
             if (video.state.selectedSubtitlesTrackId !== null ||
                 video.state.selectedExtraSubtitlesTrackId !== null) {
-                setSubtitlesTrack(null);
+                setEmbeddedSubtitlesTrack(null);
                 setExtraSubtitlesTrack(null);
             }
             appliedTrack.current = null;
@@ -582,8 +631,9 @@ const useSubtitles = ({
             candidates,
             video.state.subtitlesTracks,
             video.state.extraSubtitlesTracks,
+            failedExtraTrackIdsRef.current,
         );
-        const selectedSource = video.state.selectedSubtitlesTrackId !== null ?
+        const selectedSource: SubtitleSource | undefined = video.state.selectedSubtitlesTrackId !== null ?
             'embedded'
             :
             video.state.selectedExtraSubtitlesTrackId !== null ?
@@ -600,14 +650,19 @@ const useSubtitles = ({
 
         if (!bestCandidate) {
             if (subtitlesEnabled && selectedTrack) {
-                setSubtitlesTrack(null);
+                setEmbeddedSubtitlesTrack(null);
+                setExtraSubtitlesTrack(null);
+            } else if (selectedSource === 'external' && selectedTrack && failedExtraTrackIdsRef.current.has(selectedTrack.id)) {
                 setExtraSubtitlesTrack(null);
             }
             appliedTrack.current = null;
             return;
         }
 
-        const selectedRank = selectedTrack && selectedSource ?
+        const selectedTrackFailed = selectedSource === 'external' &&
+            selectedTrack !== undefined &&
+            failedExtraTrackIdsRef.current.has(selectedTrack.id);
+        const selectedRank = selectedTrack && selectedSource && !selectedTrackFailed ?
             findCandidateRank(candidates, selectedSource, selectedTrack)
             :
             -1;
@@ -623,7 +678,7 @@ const useSubtitles = ({
         }
 
         trackToApply.source === 'embedded' ?
-            setSubtitlesTrack(trackToApply.track.id)
+            setEmbeddedSubtitlesTrack(trackToApply.track.id)
             :
             setExtraSubtitlesTrack(trackToApply.track.id);
 
@@ -637,10 +692,11 @@ const useSubtitles = ({
             source: trackToApply.source,
         };
     }, [
+        failedExtraTracksVersion,
         player.streamState,
         settings.subtitlesLanguage,
         settings.secondarySubtitlesLanguage,
-        setSubtitlesTrack,
+        setEmbeddedSubtitlesTrack,
         setExtraSubtitlesTrack,
         setSubtitlesDelay,
         video.state.extraSubtitlesTracks,
@@ -752,8 +808,19 @@ const useSubtitles = ({
         };
 
         const onSubtitleLoadError = ({ code, track }: { code: number, track?: SubtitleTrack }) => {
-            if (code === EXTERNAL_SUBTITLE_LOAD_ERROR && track) {
+            if (code !== EXTERNAL_SUBTITLE_LOAD_ERROR) {
+                return;
+            }
+
+            if (track) {
                 setLoadingExtraSubtitleId((id) => id === track.id ? null : id);
+                if (!trackSelectionLocked.current && failedExtraTrackIdsRef.current.size < MAX_AUTO_EXTERNAL_FALLBACKS) {
+                    failedExtraTrackIdsRef.current.add(track.id);
+                    appliedTrack.current = null;
+                    setFailedExtraTracksVersion((version) => version + 1);
+                }
+            } else {
+                setLoadingExtraSubtitleId(null);
             }
         };
 
@@ -914,4 +981,5 @@ const useSubtitles = ({
     };
 };
 
+export { findTrackByLanguage, resolveBestCandidate };
 export default useSubtitles;
