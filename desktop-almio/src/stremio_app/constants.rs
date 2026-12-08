@@ -13,6 +13,8 @@ pub const WINDOW_MIN_WIDTH: i32 = 1000;
 pub const WINDOW_MIN_HEIGHT: i32 = 600;
 #[allow(dead_code)]
 pub const UPDATE_INTERVAL: u64 = 12 * 60 * 60;
+pub const DEFAULT_GITHUB_RELEASE_ENDPOINT: &str =
+    "https://api.github.com/repos/TheChos3nOne/Almio-Desktop/releases/latest";
 #[allow(dead_code)]
 pub const UPDATE_ENDPOINT: [&str; 3] = [
     "https://www.strem.io/updater/check?product=stremio-shell-ng",

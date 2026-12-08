@@ -282,7 +282,7 @@ impl MainWindow {
 
         let autoupdater_endpoint = self.autoupdater_endpoint.clone();
         let force_update = self.force_update;
-        let release_candidate = self.release_candidate;
+        let _release_candidate = self.release_candidate;
         let autoupdater_setup_file = self.autoupdater_setup_file.clone();
 
         thread::spawn(move || {
@@ -294,10 +294,12 @@ impl MainWindow {
                 }
             }
 
-            let Some(updater_endpoint) = autoupdater_endpoint else {
-                return;
-            };
+            let updater_endpoint = autoupdater_endpoint.unwrap_or_else(|| {
+                Url::parse(super::constants::DEFAULT_GITHUB_RELEASE_ENDPOINT)
+                    .expect("Default GitHub updater endpoint should always be valid")
+            });
 
+            let mut notified_version: Option<semver::Version> = None;
             loop {
                 let current_version = env!("CARGO_PKG_VERSION")
                     .parse()
@@ -307,10 +309,13 @@ impl MainWindow {
                     updater::Updater::new(current_version, &updater_endpoint, force_update);
                 match updater.autoupdate() {
                     Ok(Some(update)) => {
-                        println!("New version ready to install v{}", update.version);
                         let mut autoupdater_setup_file = autoupdater_setup_file.lock().unwrap();
                         *autoupdater_setup_file = Some(update.file.clone());
-                        web_tx_upd.send(RPCResponse::update_available()).ok();
+                        if notified_version.as_ref() != Some(&update.version) {
+                            println!("New version ready to install v{}", update.version);
+                            notified_version = Some(update.version);
+                            web_tx_upd.send(RPCResponse::update_available()).ok();
+                        }
                     }
                     Ok(None) => println!("No new updates found"),
                     Err(e) => eprintln!("Failed to fetch updates: {e}"),
