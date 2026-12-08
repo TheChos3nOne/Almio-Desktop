@@ -143,6 +143,13 @@ foreach ($lnkPath in $targets) {
 '@
     Set-Content -Path (Join-Path $stageDir 'Create-Desktop-Shortcut.ps1') -Value $shortcutScript -Encoding UTF8
 
+    if (-not (Test-Path (Join-Path $stageDir 'Almio.exe'))) {
+        throw "Staging missing Almio.exe at $stageDir"
+    }
+    if (-not (Test-Path (Join-Path $webuiDest 'index.html'))) {
+        throw "Staging missing webui/index.html at $webuiDest"
+    }
+
     Write-Host "[4/5] Creating portable archive $zipPath..." -ForegroundColor Cyan
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory(

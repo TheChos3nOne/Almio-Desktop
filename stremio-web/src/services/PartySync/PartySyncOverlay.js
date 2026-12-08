@@ -11,6 +11,7 @@ const PartySyncOverlay = () => {
     const partySync = usePartySync();
     const location = useLocation();
     const room = partySync?.room;
+    const playerPopups = partySync?.playerPopups || [];
     const isPlayerRoute = location.pathname.startsWith('/player/');
 
     const bufferingPeers = React.useMemo(() => {
@@ -23,6 +24,24 @@ const PartySyncOverlay = () => {
             {isPlayerRoute && room?.playback?.status === 'buffering' && bufferingPeers.length > 0 ? (
                 <div className={styles['buffering-banner']}>
                     Waiting for {bufferingPeers.join(', ')} to buffer…
+                </div>
+            ) : null}
+            {isPlayerRoute && playerPopups.length > 0 ? (
+                <div className={styles['popup-stack']}>
+                    {playerPopups.map((popup) => (
+                        <div
+                            key={popup.id}
+                            className={`${styles['popup-card']} ${popup.kind === 'chat' ? styles['is-chat'] : ''}`}
+                        >
+                            <div className={styles['popup-header']}>
+                                <span className={styles['popup-title']}>{popup.title}</span>
+                                {popup.timeLabel ? (
+                                    <span className={styles['popup-time']}>{popup.timeLabel}</span>
+                                ) : null}
+                            </div>
+                            <div className={styles['popup-message']}>{popup.message}</div>
+                        </div>
+                    ))}
                 </div>
             ) : null}
             <PartySyncDrawer />

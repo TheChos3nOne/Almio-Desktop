@@ -291,15 +291,23 @@ const PartySyncDrawer = () => {
                                     {chatMessages.length === 0 ? (
                                         <div className={styles['chat-empty']}>Say hi to start chatting</div>
                                     ) : (
-                                        chatMessages.map((msg) => (
-                                            <div key={msg.id} className={styles['chat-msg']}>
-                                                <span className={styles['chat-sender']}>
-                                                    {msg.senderName}
-                                                    {msg.isHost ? ' (Host)' : ''}:
-                                                </span>
-                                                <span className={styles['chat-text']}>{msg.text}</span>
-                                            </div>
-                                        ))
+                                        chatMessages.map((msg) => {
+                                            const timeStr = msg.serverTime
+                                                ? new Date(msg.serverTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                                                : '';
+                                            return (
+                                                <div key={msg.id} className={styles['chat-msg']}>
+                                                    <span className={styles['chat-sender']}>
+                                                        {msg.senderName}
+                                                        {msg.isHost ? ' (Host)' : ''}:
+                                                    </span>
+                                                    <span className={styles['chat-text']}>{msg.text}</span>
+                                                    {timeStr ? (
+                                                        <span className={styles['chat-time']}>{timeStr}</span>
+                                                    ) : null}
+                                                </div>
+                                            );
+                                        })
                                     )}
                                     <div ref={chatEndRef} />
                                 </div>

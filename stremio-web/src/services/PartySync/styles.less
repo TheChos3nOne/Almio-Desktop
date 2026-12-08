@@ -321,16 +321,80 @@
     font-size: 0.85rem;
     line-height: 1.35;
     user-select: text;
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.4rem;
 
     .chat-sender {
         font-weight: 700;
         color: #c4b5fd;
-        margin-right: 0.4rem;
     }
 
     .chat-text {
         color: var(--foreground-color-primary);
+        word-break: break-word;
     }
+
+    .chat-time {
+        margin-left: auto;
+        font-size: 0.7rem;
+        color: var(--foreground-color-secondary);
+        opacity: 0.65;
+        flex: none;
+    }
+}
+
+.popup-stack {
+    position: fixed;
+    top: 4.5rem;
+    right: 1.5rem;
+    z-index: 92;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    max-width: min(22rem, 85vw);
+}
+
+.popup-card {
+    padding: 0.65rem 0.9rem;
+    border-radius: 0.75rem;
+    background: rgba(15, 13, 30, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(8px);
+
+    &.is-chat {
+        border-color: rgba(123, 91, 245, 0.65);
+    }
+}
+
+.popup-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.15rem;
+}
+
+.popup-title {
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: #c4b5fd;
+}
+
+.popup-time {
+    font-size: 0.68rem;
+    color: var(--foreground-color-secondary);
+    opacity: 0.7;
+}
+
+.popup-message {
+    font-size: 0.84rem;
+    line-height: 1.3;
+    color: #ffffff;
+    word-break: break-word;
 }
 
 .buffering-banner {

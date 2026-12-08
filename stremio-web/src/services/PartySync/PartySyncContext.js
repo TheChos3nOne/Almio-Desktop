@@ -10,6 +10,68 @@ const { buildGuestNavigationTarget, getMediaIdentityKey } = require('./mediaSani
 
 const PartySyncContext = React.createContext(null);
 
+const PLAYBACK_ACTION_KINDS = ['play', 'pause', 'seek', 'rate'];
+const ROOM_NOTICE_KINDS = [
+    'peer_joined',
+    'peer_left',
+    'host_changed',
+    'media_change',
+    'buffering',
+    'buffer_ready',
+    'force_sync',
+    'options',
+];
+
+function formatMediaTime(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return '0:00';
+    const totalSec = Math.floor(ms / 1000);
+    const hours = Math.floor(totalSec / 3600);
+    const minutes = Math.floor((totalSec % 3600) / 60);
+    const seconds = totalSec % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
+}
+
+function formatChatTime(ts) {
+    if (!Number.isFinite(ts) || ts <= 0) return '';
+    try {
+        return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch {
+        return '';
+    }
+}
+
+function playJoinChime() {
+    try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        const notes = [
+            { freq: 523.25, start: 0.0, dur: 0.11 },
+            { freq: 659.25, start: 0.09, dur: 0.16 },
+        ];
+        notes.forEach(({ freq, start, dur }) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, now + start);
+            gain.gain.setValueAtTime(0.0001, now + start);
+            gain.gain.linearRampToValueAtTime(0.12, now + start + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + start);
+            osc.stop(now + start + dur + 0.02);
+        });
+        setTimeout(() => {
+            ctx.close().catch(() => {});
+        }, 500);
+    } catch {
+        // Ignore audio playback failures when autoplay is blocked
+    }
+}
+
 const PartySyncProvider = ({ children }) => {
     const client = React.useMemo(() => new PartySyncClient(), []);
     const core = useCore();
@@ -26,10 +88,31 @@ const PartySyncProvider = ({ children }) => {
     const [drawerOpen, setDrawerOpen] = React.useState(false);
     const [chatMessages, setChatMessages] = React.useState([]);
     const [unreadChatCount, setUnreadChatCount] = React.useState(0);
+    const [playerPopups, setPlayerPopups] = React.useState([]);
     const [rttMs, setRttMs] = React.useState(client.rttMs);
 
     const drawerOpenRef = React.useRef(drawerOpen);
     drawerOpenRef.current = drawerOpen;
+
+    const popupTimersRef = React.useRef([]);
+    const popupSeqRef = React.useRef(0);
+
+    const clearPlayerPopups = React.useCallback(() => {
+        popupTimersRef.current.forEach((id) => clearTimeout(id));
+        popupTimersRef.current = [];
+        setPlayerPopups([]);
+    }, []);
+
+    const pushPlayerPopup = React.useCallback(({ kind = 'notice', title, message, timeLabel = '', timeout = 3000 }) => {
+        if (!message) return;
+        const id = `popup-${Date.now()}-${++popupSeqRef.current}`;
+        setPlayerPopups((prev) => prev.concat({ id, kind, title: title || 'PartySync', message, timeLabel }).slice(-3));
+        const timerId = setTimeout(() => {
+            popupTimersRef.current = popupTimersRef.current.filter((t) => t !== timerId);
+            setPlayerPopups((prev) => prev.filter((item) => item.id !== id));
+        }, timeout);
+        popupTimersRef.current.push(timerId);
+    }, []);
 
     const locationPathRef = React.useRef(`${location.pathname}${location.search}`);
     locationPathRef.current = `${location.pathname}${location.search}`;
@@ -119,18 +202,37 @@ const PartySyncProvider = ({ children }) => {
             } else {
                 setChatMessages([]);
                 setUnreadChatCount(0);
+                clearPlayerPopups();
                 lastAutoNavigatedKeyRef.current = null;
                 navigationSeqRef.current += 1;
             }
 
-            if (notice?.text && nextRoom && notice.actorId !== nextRoom.selfId) {
-                if (['peer_joined', 'peer_left', 'host_changed', 'media_change', 'buffering', 'buffer_ready', 'force_sync', 'options'].includes(notice.kind)) {
-                    toastRef.current?.show({
-                        type: 'info',
-                        title: `Party ${nextRoom.code}`,
-                        message: notice.text,
-                        timeout: 2600,
+            if (notice?.kind === 'peer_joined' && nextRoom && notice.actorId !== nextRoom.selfId) {
+                playJoinChime();
+            }
+
+            if (notice?.text && nextRoom) {
+                const isPlaybackAction = PLAYBACK_ACTION_KINDS.includes(notice.kind);
+                const isOtherRoomNotice = ROOM_NOTICE_KINDS.includes(notice.kind) && notice.actorId !== nextRoom.selfId;
+                if (isPlaybackAction || isOtherRoomNotice) {
+                    const popupMessage = notice.kind === 'seek' && Number.isFinite(nextRoom.playback?.positionMs)
+                        ? `${notice.text} (${formatMediaTime(nextRoom.playback.positionMs)})`
+                        : notice.text;
+                    const popupTitle = `Party ${nextRoom.code}`;
+                    pushPlayerPopup({
+                        kind: isPlaybackAction ? 'playback' : 'notice',
+                        title: popupTitle,
+                        message: popupMessage,
+                        timeout: 2800,
                     });
+                    if (!locationPathRef.current.startsWith('/player/') && isOtherRoomNotice) {
+                        toastRef.current?.show({
+                            type: 'info',
+                            title: popupTitle,
+                            message: popupMessage,
+                            timeout: 2600,
+                        });
+                    }
                 }
             }
 
@@ -148,15 +250,33 @@ const PartySyncProvider = ({ children }) => {
             });
         };
         const onChatMessage = (msg) => {
-            setChatMessages((prev) => prev.concat(msg).slice(-100));
-            if (!drawerOpenRef.current && msg.senderId !== client.clientId) {
-                setUnreadChatCount((n) => n + 1);
-                toastRef.current?.show({
-                    type: 'info',
-                    title: msg.senderName || 'Party Chat',
-                    message: msg.text,
-                    timeout: 3500,
-                });
+            const normalizedMsg = {
+                ...msg,
+                serverTime: Number.isFinite(msg?.serverTime) && msg.serverTime > 0 ? msg.serverTime : Date.now(),
+            };
+            setChatMessages((prev) => prev.concat(normalizedMsg).slice(-100));
+            const isFromOther = normalizedMsg.senderId !== client.clientId;
+            if (!drawerOpenRef.current) {
+                if (isFromOther) {
+                    setUnreadChatCount((n) => n + 1);
+                }
+                if (isFromOther || locationPathRef.current.startsWith('/player/')) {
+                    pushPlayerPopup({
+                        kind: 'chat',
+                        title: normalizedMsg.senderName || 'Party Chat',
+                        message: normalizedMsg.text,
+                        timeLabel: formatChatTime(normalizedMsg.serverTime),
+                        timeout: 4200,
+                    });
+                }
+                if (isFromOther && !locationPathRef.current.startsWith('/player/')) {
+                    toastRef.current?.show({
+                        type: 'info',
+                        title: normalizedMsg.senderName || 'Party Chat',
+                        message: normalizedMsg.text,
+                        timeout: 3500,
+                    });
+                }
             }
         };
 
@@ -176,9 +296,10 @@ const PartySyncProvider = ({ children }) => {
             client.off('roomChanged', onRoomChanged);
             client.off('syncTick', onSyncTick);
             client.off('chatMessage', onChatMessage);
+            clearPlayerPopups();
             client.disconnect();
         };
-    }, [client]);
+    }, [client, clearPlayerPopups, pushPlayerPopup]);
 
     const toggleDrawer = React.useCallback(() => {
         setDrawerOpen((open) => !open);
@@ -271,6 +392,7 @@ const PartySyncProvider = ({ children }) => {
         rttMs,
         chatMessages,
         unreadChatCount,
+        playerPopups,
         drawerOpen,
         setDrawerOpen,
         toggleDrawer,
@@ -299,6 +421,7 @@ const PartySyncProvider = ({ children }) => {
         rttMs,
         chatMessages,
         unreadChatCount,
+        playerPopups,
         drawerOpen,
         toggleDrawer,
         closeDrawer,

@@ -43,6 +43,7 @@ const usePartySyncPlayer = ({ video, player }) => {
     const pausedPositionRef = React.useRef(null);
     const guestStartupGuardUntilRef = React.useRef(0);
     const postLoadAlignTimersRef = React.useRef([]);
+    const activeNudgeRateRef = React.useRef(null);
 
     const clearPostLoadAlignTimers = React.useCallback(() => {
         postLoadAlignTimersRef.current.forEach((id) => clearTimeout(id));
@@ -101,6 +102,7 @@ const usePartySyncPlayer = ({ video, player }) => {
         const targetMs = client.estimateTargetPositionMs(playback);
         const shouldBePaused = playback.status !== 'playing';
         const baseRate = Number.isFinite(playback.playbackRate) && playback.playbackRate > 0 ? playback.playbackRate : 1;
+        const isHost = Boolean(roomRef.current?.isHost);
 
         if (shouldBePaused) {
             const shouldTogglePause = forceAlign || (typeof state.paused === 'boolean' && state.paused !== shouldBePaused);
@@ -117,6 +119,7 @@ const usePartySyncPlayer = ({ video, player }) => {
                 prevTimeRef.current = playback.positionMs;
                 prevTimeTsRef.current = Date.now();
             }
+            activeNudgeRateRef.current = null;
             if (typeof state.playbackSpeed === 'number' && Math.abs(state.playbackSpeed - baseRate) > 0.01) {
                 suppressRateUntilRef.current = Math.max(suppressRateUntilRef.current, Date.now() + SUPPRESS_OUTGOING_MS);
                 setPlaybackSpeed(baseRate);
@@ -138,24 +141,28 @@ const usePartySyncPlayer = ({ video, player }) => {
             setTime(targetMs);
             prevTimeRef.current = targetMs;
             prevTimeTsRef.current = Date.now();
+            activeNudgeRateRef.current = null;
             if (typeof state.playbackSpeed === 'number' && Math.abs(state.playbackSpeed - baseRate) > 0.01) {
                 suppressRateUntilRef.current = Math.max(suppressRateUntilRef.current, Date.now() + SUPPRESS_OUTGOING_MS);
                 setPlaybackSpeed(baseRate);
                 prevRateRef.current = baseRate;
             }
-        } else if (absDrift >= SOFT_RATE_DRIFT_MS && typeof state.playbackSpeed === 'number') {
-            const mag = Math.min(0.12, Math.max(0.04, absDrift / 6000));
-            const nudge = driftMs > 0 ? -mag : mag;
-            const adjustedRate = Math.min(1.2, Math.max(0.8, Number((baseRate + nudge).toFixed(2))));
+        } else if (!isHost && driftMs <= -SOFT_RATE_DRIFT_MS && typeof state.playbackSpeed === 'number') {
+            const mag = Math.min(0.08, Math.max(0.04, absDrift / 8000));
+            const adjustedRate = Math.min(4, Number((baseRate + mag).toFixed(2)));
+            activeNudgeRateRef.current = adjustedRate;
             if (Math.abs(state.playbackSpeed - adjustedRate) > 0.01) {
                 suppressRateUntilRef.current = Math.max(suppressRateUntilRef.current, Date.now() + SUPPRESS_OUTGOING_MS);
                 setPlaybackSpeed(adjustedRate);
                 prevRateRef.current = adjustedRate;
             }
-        } else if (typeof state.playbackSpeed === 'number' && Math.abs(state.playbackSpeed - baseRate) > 0.01) {
-            suppressRateUntilRef.current = Math.max(suppressRateUntilRef.current, Date.now() + SUPPRESS_OUTGOING_MS);
-            setPlaybackSpeed(baseRate);
-            prevRateRef.current = baseRate;
+        } else {
+            activeNudgeRateRef.current = null;
+            if (typeof state.playbackSpeed === 'number' && Math.abs(state.playbackSpeed - baseRate) > 0.01) {
+                suppressRateUntilRef.current = Math.max(suppressRateUntilRef.current, Date.now() + SUPPRESS_OUTGOING_MS);
+                setPlaybackSpeed(baseRate);
+                prevRateRef.current = baseRate;
+            }
         }
 
         const shouldUnpause = forceAlign
@@ -207,11 +214,19 @@ const usePartySyncPlayer = ({ video, player }) => {
         guestStartupGuardUntilRef.current = 0;
         clearPostLoadAlignTimers();
         if (!room?.code) {
+            if (activeNudgeRateRef.current !== null && videoStateRef.current.manifest) {
+                suppressRateUntilRef.current = Math.max(suppressRateUntilRef.current, Date.now() + SUPPRESS_OUTGOING_MS);
+                setPlaybackSpeed(1);
+                prevRateRef.current = 1;
+            }
+            activeNudgeRateRef.current = null;
             lastBroadcastPathRef.current = null;
             clearTimeout(bufferTimerRef.current);
             prevBufferingRef.current = false;
+        } else {
+            activeNudgeRateRef.current = null;
         }
-    }, [room?.code, locationPath, clearPostLoadAlignTimers]);
+    }, [room?.code, locationPath, clearPostLoadAlignTimers, setPlaybackSpeed]);
 
     React.useEffect(() => {
         if (!streamLoaded || !room?.code) {
@@ -256,7 +271,12 @@ const usePartySyncPlayer = ({ video, player }) => {
 
         const eventKind = currentRoom.lastEventKind;
         if (eventKind === 'options') return;
-        if (eventKind === 'room_created' && currentRoom.isHost) return;
+        const membershipEvent =
+            eventKind === 'peer_joined' ||
+            eventKind === 'peer_left' ||
+            eventKind === 'host_changed';
+        if (currentRoom.isHost && (eventKind === 'room_created' || membershipEvent)) return;
+        if (!currentRoom.isHost && !isInitialApply && membershipEvent) return;
         if (
             currentRoom.lastActorId &&
             currentRoom.lastActorId === currentRoom.selfId &&
@@ -427,6 +447,7 @@ const usePartySyncPlayer = ({ video, player }) => {
         if (Math.abs(prevRateRef.current - rate) < 0.01) return;
         prevRateRef.current = rate;
 
+        if (activeNudgeRateRef.current !== null && Math.abs(rate - activeNudgeRateRef.current) < 0.01) return;
         if (isRateSuppressed()) return;
         if (room.hostOnlyControl && !room.isHost) {
             const latestRoom = client?.room || roomRef.current;
@@ -436,6 +457,7 @@ const usePartySyncPlayer = ({ video, player }) => {
             return;
         }
 
+        activeNudgeRateRef.current = null;
         sendPlaybackEvent('rate', getLiveTimeMs(), rate);
     }, [room?.code, room?.isHost, room?.hostOnlyControl, streamLoaded, video.state.playbackSpeed, client, applyRemotePlayback, getLiveTimeMs, sendPlaybackEvent]);
 
@@ -491,7 +513,10 @@ const usePartySyncPlayer = ({ video, player }) => {
         const interval = setInterval(() => {
             const state = videoStateRef.current;
             if (!state.paused && Number.isFinite(state.time)) {
-                sendPlaybackEvent('heartbeat', getLiveTimeMs(), state.playbackSpeed || 1);
+                const safeRate = activeNudgeRateRef.current !== null
+                    ? (roomRef.current?.playback?.playbackRate || 1)
+                    : (state.playbackSpeed || 1);
+                sendPlaybackEvent('heartbeat', getLiveTimeMs(), safeRate);
             }
         }, HEARTBEAT_INTERVAL_MS);
         return () => clearInterval(interval);
