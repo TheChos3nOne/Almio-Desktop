@@ -30,7 +30,7 @@ const UpdaterBanner = ({ className }: Props) => {
         <UpdateBanner
             className={className}
             visible={visible && isPlayer === null}
-            label={t('UPDATER_TITLE')}
+            label={t('UPDATER_TITLE').replace(/Stremio/gi, 'Almio')}
             actionLabel={t('UPDATER_INSTALL_BUTTON')}
             closeLabel={t('BUTTON_CLOSE')}
             onAction={onInstallClick}
