@@ -241,6 +241,30 @@ const ControlBar = React.forwardRef(({
                         <Icon className={styles['icon']} name={VIDEO_SCALE_ICONS[videoScale || 'contain']} />
                     </Button>
                     {
+                        partySync && partySync.room ?
+                            <Button
+                                className={classnames(styles['control-bar-button'], { [styles['partysync-active']]: Boolean(partySync.chatPopupOpen) })}
+                                title={partySync.chatPopupOpen ? 'Hide Party Chat Pop-up' : 'Pop-up Party Chat'}
+                                tabIndex={-1}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={partySync.toggleChatPopup}
+                            >
+                                <svg className={styles['icon']} viewBox={'0 0 24 24'} fill={'none'} stroke={'currentColor'} strokeWidth={'2'} strokeLinecap={'round'} strokeLinejoin={'round'}>
+                                    <path d={'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'} />
+                                </svg>
+                                {
+                                    partySync.unreadChatCount > 0 ?
+                                        <span className={classnames(styles['partysync-badge'], styles['has-unread'])}>
+                                            {partySync.unreadChatCount}
+                                        </span>
+                                        :
+                                        null
+                                }
+                            </Button>
+                            :
+                            null
+                    }
+                    {
                         partySync ?
                             <Button
                                 className={classnames(styles['control-bar-button'], { [styles['partysync-active']]: Boolean(partySync.room) })}
@@ -257,8 +281,8 @@ const ControlBar = React.forwardRef(({
                                 </svg>
                                 {
                                     partySync.room ?
-                                        <span className={classnames(styles['partysync-badge'], { [styles['has-unread']]: partySync.unreadChatCount > 0 })}>
-                                            {partySync.unreadChatCount > 0 ? partySync.unreadChatCount : (partySync.room.peers?.length || 1)}
+                                        <span className={styles['partysync-badge']}>
+                                            {partySync.room.peers?.length || 1}
                                         </span>
                                         :
                                         null

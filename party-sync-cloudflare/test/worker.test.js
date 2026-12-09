@@ -250,7 +250,7 @@ test('Cloudflare Durable Objects PartySync end-to-end flow', async () => {
         const hostChat = await hostClient.nextMessage((m) => m.type === 'chat_message');
         assert.equal(hostChat.text, 'Cloudflare works!');
 
-        // Host disconnect -> guest promoted to host
+        // Host disconnect without token -> guest promoted to host
         hostClient.ws.close();
         const promoted = await guestClient.nextMessage(
             (m) => m.type === 'room_state' && m.room.isHost === true
@@ -263,6 +263,139 @@ test('Cloudflare Durable Objects PartySync end-to-end flow', async () => {
     } finally {
         missingClient?.ws?.close();
         hostClient?.ws?.close();
+        guestClient?.ws?.close();
+        killProcessTree(child);
+    }
+});
+
+test('Cloudflare Durable Objects preserves host on brief disconnect and allows creator reclaim', async () => {
+    const port = 8801;
+    const baseHttp = `http://127.0.0.1:${port}`;
+    const baseWs = `ws://127.0.0.1:${port}`;
+
+    const wranglerBin = path.join(
+        projectRoot,
+        'node_modules',
+        '.bin',
+        process.platform === 'win32' ? 'wrangler.cmd' : 'wrangler'
+    );
+
+    const logs = [];
+    const child = spawn(
+        wranglerBin,
+        ['dev', '--local', '--port', String(port), '--inspector-port', '0'],
+        {
+            cwd: projectRoot,
+            shell: process.platform === 'win32',
+            stdio: ['ignore', 'pipe', 'pipe'],
+        }
+    );
+
+    child.stdout.on('data', (chunk) => logs.push(chunk.toString('utf8')));
+    child.stderr.on('data', (chunk) => logs.push(chunk.toString('utf8')));
+
+    let creator1;
+    let creator2;
+    let creator3;
+    let creator4;
+    let guestClient;
+
+    try {
+        await waitForHealth(baseHttp);
+
+        const creatorToken = 'creator-token-0123456789abcdef';
+        const guestToken = 'guest-token-0123456789abcdef';
+
+        // 1. Creator starts room with persistent clientToken
+        creator1 = await connectClient(`${baseWs}/?action=create`);
+        await creator1.nextMessage((m) => m.type === 'welcome');
+        creator1.ws.send(JSON.stringify({ type: 'create_room', name: 'TheChosenOne', clientToken: creatorToken }));
+        const created = await creator1.nextMessage((m) => m.type === 'room_created');
+        const code = created.room.code;
+        assert.equal(created.room.isHost, true);
+
+        // 2. Guest joins
+        guestClient = await connectClient(`${baseWs}/?room=${code}`);
+        await guestClient.nextMessage((m) => m.type === 'welcome');
+        guestClient.ws.send(JSON.stringify({ type: 'join_room', code, name: 'Viewer', clientToken: guestToken }));
+        const joined = await guestClient.nextMessage((m) => m.type === 'room_joined');
+        assert.equal(joined.room.isHost, false);
+        await creator1.nextMessage((m) => m.type === 'room_state' && m.room.peers.length === 2);
+
+        // 3. Creator drops transiently and reconnects within 8s grace -> stays Host, guest never promoted
+        creator1.ws.close();
+        const afterDrop = await guestClient.nextMessage((m) => m.type === 'room_state' && m.room.peers.length === 1);
+        assert.equal(afterDrop.room.isHost, false);
+
+        creator2 = await connectClient(`${baseWs}/?room=${code}`);
+        await creator2.nextMessage((m) => m.type === 'welcome');
+        creator2.ws.send(JSON.stringify({ type: 'join_room', code, name: 'TheChosenOne', clientToken: creatorToken }));
+        const rejoinedQuick = await creator2.nextMessage((m) => m.type === 'room_joined');
+        assert.equal(rejoinedQuick.room.isHost, true);
+        const guestAfterQuick = await guestClient.nextMessage(
+            (m) => m.type === 'room_state' && m.room.peers.length === 2
+        );
+        assert.equal(guestAfterQuick.room.isHost, false);
+
+        // 4. Creator stays offline past 8s grace -> Guest temporarily becomes Host, then Creator reclaims on return
+        creator2.ws.close();
+        const guestPromoted = await guestClient.nextMessage(
+            (m) => m.type === 'room_state' && m.room.isHost === true && m.notice?.kind === 'host_changed',
+            12_000
+        );
+        assert.equal(guestPromoted.room.isHost, true);
+
+        creator3 = await connectClient(`${baseWs}/?room=${code}`);
+        await creator3.nextMessage((m) => m.type === 'welcome');
+        creator3.ws.send(JSON.stringify({ type: 'join_room', code, name: 'TheChosenOne', clientToken: creatorToken }));
+        const reclaimed = await creator3.nextMessage((m) => m.type === 'room_joined');
+        assert.equal(reclaimed.room.isHost, true);
+        const guestDemoted = await guestClient.nextMessage(
+            (m) => m.type === 'room_state' && m.room.isHost === false && m.notice?.kind === 'host_changed'
+        );
+        assert.equal(guestDemoted.room.isHost, false);
+
+        // 5. Host transfers host explicitly -> updates creatorToken so new host keeps ownership
+        guestClient.ws.send(JSON.stringify({ type: 'transfer_host', targetId: reclaimed.room.selfId }));
+        const nonHostTransferErr = await guestClient.nextMessage((m) => m.type === 'error');
+        assert.equal(nonHostTransferErr.code, 'HOST_ONLY');
+
+        const targetGuestId = guestDemoted.room.selfId;
+        creator3.ws.send(JSON.stringify({ type: 'transfer_host', targetId: targetGuestId }));
+        const guestNowHost = await guestClient.nextMessage(
+            (m) => m.type === 'room_state' && m.room.isHost === true && m.notice?.kind === 'host_changed'
+        );
+        assert.equal(guestNowHost.room.isHost, true);
+        const creatorNowGuest = await creator3.nextMessage(
+            (m) => m.type === 'room_state' && m.room.isHost === false && m.notice?.kind === 'host_changed'
+        );
+        assert.equal(creatorNowGuest.room.isHost, false);
+
+        // Previous creator dropping & reconnecting stays guest after explicit host transfer
+        creator3.ws.close();
+        await guestClient.nextMessage((m) => m.type === 'room_state' && m.room.peers.length === 1);
+        creator4 = await connectClient(`${baseWs}/?room=${code}`);
+        await creator4.nextMessage((m) => m.type === 'welcome');
+        creator4.ws.send(JSON.stringify({ type: 'join_room', code, name: 'TheChosenOne', clientToken: creatorToken }));
+        const rejoinedAsGuest = await creator4.nextMessage((m) => m.type === 'room_joined');
+        assert.equal(rejoinedAsGuest.room.isHost, false);
+        await guestClient.nextMessage((m) => m.type === 'room_state' && m.room.peers.length === 2);
+
+        // 6. New host explicit leave_room relinquishes Host permanently
+        guestClient.ws.send(JSON.stringify({ type: 'leave_room' }));
+        await guestClient.nextMessage((m) => m.type === 'room_left');
+        const permPromoted = await creator4.nextMessage(
+            (m) => m.type === 'room_state' && m.room.isHost === true && m.notice?.kind === 'host_changed'
+        );
+        assert.equal(permPromoted.room.isHost, true);
+    } catch (err) {
+        err.message = `${err.message}\n\nWrangler logs:\n${logs.join('')}`;
+        throw err;
+    } finally {
+        creator1?.ws?.close();
+        creator2?.ws?.close();
+        creator3?.ws?.close();
+        creator4?.ws?.close();
         guestClient?.ws?.close();
         killProcessTree(child);
     }

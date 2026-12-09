@@ -995,6 +995,10 @@ const Player = () => {
     }, [isEpg, closeMenus, player.nextVideo, nextVideo, handleNextVideoNavigation]));
 
     useShortcut('exit', React.useCallback(() => {
+        if (partySyncRef.current?.chatPopupOpen) {
+            partySyncRef.current.closeChatPopup();
+            return;
+        }
         closeMenus();
         // When escExitFullscreen is enabled, FullscreenProvider handles the first
         // Escape press by leaving fullscreen. Only skip navigating back in that case,
@@ -1010,7 +1014,13 @@ const Player = () => {
             finishDetailsHold();
         }
 
+        const isInteractiveTarget = (target) => {
+            if (!(target instanceof Element)) return false;
+            return Boolean(target.closest('input, textarea, select, [contenteditable="true"], [data-partysync-interactive="true"]'));
+        };
+
         const onKeyDown = (e) => {
+            if (isInteractiveTarget(e.target)) return;
             const keyboardKey = getKeyboardShortcutKey(e);
             if (keyboardKey !== 'Space' || e.repeat) return;
             if (menusOpen || detailsHold.current !== null || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
@@ -1019,6 +1029,7 @@ const Player = () => {
         };
 
         const onKeyUp = (e) => {
+            if (isInteractiveTarget(e.target)) return;
             const keyboardKeys = getKeyboardShortcutKeys(e);
 
             if (keyboardKeys.includes('KeyD') || keyboardKeys.includes('D')) {
@@ -1051,7 +1062,9 @@ const Player = () => {
             }
         };
 
-        const onWheel = ({ deltaY }) => {
+        const onWheel = (e) => {
+            if (isInteractiveTarget(e.target)) return;
+            const { deltaY } = e;
             if (menusOpen || video.state.volume === null) return;
 
             if (deltaY > 0) {
@@ -1065,6 +1078,7 @@ const Player = () => {
 
         const onMouseDownHold = (e) => {
             if (e.button !== 0) return; // left mouse button only
+            if (isInteractiveTarget(e.target)) return;
             if (menusOpen || detailsHold.current !== null) return;
             if (controlBarRef.current && controlBarRef.current.contains(e.target)) return;
 

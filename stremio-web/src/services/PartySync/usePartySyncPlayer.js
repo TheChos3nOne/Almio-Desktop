@@ -44,6 +44,13 @@ const usePartySyncPlayer = ({ video, player }) => {
     const guestStartupGuardUntilRef = React.useRef(0);
     const postLoadAlignTimersRef = React.useRef([]);
     const activeNudgeRateRef = React.useRef(null);
+    const pendingRemotePausedTargetRef = React.useRef(null);
+    const startupGraceAppliedKeyRef = React.useRef(null);
+    const prevIsHostRef = React.useRef(Boolean(room?.isHost));
+    const roomMediaKey = React.useMemo(
+        () => (room?.media ? (getMediaIdentityKey(room.media) || '__media__') : ''),
+        [room?.media]
+    );
 
     const clearPostLoadAlignTimers = React.useCallback(() => {
         postLoadAlignTimersRef.current.forEach((id) => clearTimeout(id));
@@ -105,9 +112,12 @@ const usePartySyncPlayer = ({ video, player }) => {
         const isHost = Boolean(roomRef.current?.isHost);
 
         if (shouldBePaused) {
-            const shouldTogglePause = forceAlign || (typeof state.paused === 'boolean' && state.paused !== shouldBePaused);
+            const shouldTogglePause = forceAlign
+                ? state.paused !== true
+                : (typeof state.paused === 'boolean' && state.paused !== true);
             if (shouldTogglePause) {
                 suppressPauseUntilRef.current = Math.max(suppressPauseUntilRef.current, Date.now() + SUPPRESS_OUTGOING_MS);
+                pendingRemotePausedTargetRef.current = { target: true, until: Date.now() + 4500 };
                 setPaused(true);
                 prevPausedRef.current = true;
             }
@@ -170,6 +180,7 @@ const usePartySyncPlayer = ({ video, player }) => {
             : (typeof state.paused === 'boolean' && state.paused !== false);
         if (shouldUnpause) {
             suppressPauseUntilRef.current = Math.max(suppressPauseUntilRef.current, Date.now() + SUPPRESS_OUTGOING_MS);
+            pendingRemotePausedTargetRef.current = { target: false, until: Date.now() + 4500 };
             setPaused(false);
             prevPausedRef.current = false;
         }
@@ -211,6 +222,7 @@ const usePartySyncPlayer = ({ video, player }) => {
         lastAppliedSeqRef.current = null;
         initialPlaySyncedPathRef.current = null;
         pausedPositionRef.current = null;
+        pendingRemotePausedTargetRef.current = null;
         guestStartupGuardUntilRef.current = 0;
         clearPostLoadAlignTimers();
         if (!room?.code) {
@@ -221,15 +233,59 @@ const usePartySyncPlayer = ({ video, player }) => {
             }
             activeNudgeRateRef.current = null;
             lastBroadcastPathRef.current = null;
+            startupGraceAppliedKeyRef.current = null;
             clearTimeout(bufferTimerRef.current);
             prevBufferingRef.current = false;
         } else {
             activeNudgeRateRef.current = null;
-            if (!room?.media) {
+            if (!roomMediaKey) {
                 lastBroadcastPathRef.current = null;
+                startupGraceAppliedKeyRef.current = null;
             }
         }
-    }, [room?.code, room?.media, locationPath, clearPostLoadAlignTimers, setPlaybackSpeed]);
+    }, [room?.code, roomMediaKey, locationPath, clearPostLoadAlignTimers, setPlaybackSpeed]);
+
+    // Re-align cleanly after WebSocket reconnects or if role flips from host to guest mid-stream
+    React.useEffect(() => {
+        const isHostNow = Boolean(room?.isHost);
+        if (prevIsHostRef.current && !isHostNow) {
+            lastAppliedSeqRef.current = null;
+        }
+        prevIsHostRef.current = isHostNow;
+    }, [room?.isHost]);
+
+    React.useEffect(() => {
+        if (!client) return undefined;
+        const onRoomJoined = (rejoinedRoom) => {
+            lastAppliedSeqRef.current = null;
+            pausedPositionRef.current = null;
+            const targetRoom = rejoinedRoom || client.room || roomRef.current;
+            if (
+                targetRoom?.playback &&
+                videoStateRef.current.manifest &&
+                videoStateRef.current.loaded === true &&
+                Number.isFinite(videoStateRef.current.time)
+            ) {
+                const localPaused = videoStateRef.current.paused;
+                const remotePaused = targetRoom.playback.status !== 'playing';
+                if (!targetRoom.isHost || (typeof localPaused === 'boolean' && localPaused !== remotePaused)) {
+                    applyRemotePlayback(targetRoom.playback, targetRoom.seq, !targetRoom.isHost);
+                }
+            }
+        };
+        const onPlaybackRejected = () => {
+            const latestRoom = client.room || roomRef.current;
+            if (latestRoom?.playback && videoStateRef.current.manifest) {
+                applyRemotePlayback(latestRoom.playback, latestRoom.seq, true);
+            }
+        };
+        client.on('roomJoined', onRoomJoined);
+        client.on('playbackRejected', onPlaybackRejected);
+        return () => {
+            client.off('roomJoined', onRoomJoined);
+            client.off('playbackRejected', onPlaybackRejected);
+        };
+    }, [client, applyRemotePlayback]);
 
     React.useEffect(() => {
         if (!streamLoaded || !room?.code) {
@@ -280,17 +336,24 @@ const usePartySyncPlayer = ({ video, player }) => {
             eventKind === 'host_changed';
         if (currentRoom.isHost && (eventKind === 'room_created' || membershipEvent)) return;
         if (!currentRoom.isHost && !isInitialApply && membershipEvent) return;
+        const latestPlayback = client?.room?.playback || currentRoom.playback;
         if (
             currentRoom.lastActorId &&
             currentRoom.lastActorId === currentRoom.selfId &&
             eventKind !== 'force_sync' &&
             eventKind !== 'buffer_ready'
         ) {
-            return;
+            const pendingOps = client?.hasPendingPlaybackOps?.() || false;
+            const localPaused = videoStateRef.current.paused;
+            const remotePaused = latestPlayback.status !== 'playing';
+            if (pendingOps || typeof localPaused !== 'boolean' || localPaused === remotePaused) {
+                return;
+            }
         }
 
-        const latestPlayback = client?.room?.playback || currentRoom.playback;
-        if (isInitialApply && !currentRoom.isHost) {
+        const startupKey = `${currentRoom.code}:${locationPath}`;
+        if (isInitialApply && !currentRoom.isHost && startupGraceAppliedKeyRef.current !== startupKey) {
+            startupGraceAppliedKeyRef.current = startupKey;
             const graceUntil = Date.now() + GUEST_STARTUP_GRACE_MS;
             guestStartupGuardUntilRef.current = graceUntil;
             suppressPauseUntilRef.current = Math.max(suppressPauseUntilRef.current, graceUntil);
@@ -315,7 +378,7 @@ const usePartySyncPlayer = ({ video, player }) => {
             seq,
             isInitialApply || eventKind === 'force_sync'
         );
-    }, [room?.code, room?.seq, streamLoaded, client, applyRemotePlayback, clearPostLoadAlignTimers]);
+    }, [room?.code, room?.seq, room?.isHost, locationPath, streamLoaded, client, applyRemotePlayback, clearPostLoadAlignTimers]);
 
     // 2b. Host initial-play adoption: let Host's stream start playing naturally and broadcast initial play position
     React.useEffect(() => {
@@ -378,6 +441,17 @@ const usePartySyncPlayer = ({ video, player }) => {
         if (prevPausedRef.current === video.state.paused) return;
 
         prevPausedRef.current = video.state.paused;
+        const pendingTarget = pendingRemotePausedTargetRef.current;
+        if (pendingTarget) {
+            if (Date.now() < pendingTarget.until && video.state.paused === pendingTarget.target) {
+                pendingRemotePausedTargetRef.current = null;
+                suppressPauseUntilRef.current = 0;
+                return;
+            }
+            if (Date.now() >= pendingTarget.until) {
+                pendingRemotePausedTargetRef.current = null;
+            }
+        }
         if (isPauseSuppressed()) return;
         if (room.hostOnlyControl && !room.isHost) {
             const latestRoom = client?.room || roomRef.current;

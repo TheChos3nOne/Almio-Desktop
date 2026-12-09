@@ -3,6 +3,8 @@ export const ROOM_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 export const ROOM_CODE_LENGTH = 6;
 export const MAX_ROOM_PEERS = 16;
 export const BUFFER_SAFETY_TIMEOUT_MS = 15_000;
+export const HOST_RECONNECT_GRACE_MS = 8_000;
+export const EMPTY_ROOM_GRACE_MS = 20_000;
 export const CHAT_MAX_LENGTH = 400;
 
 export function generateRoomCode() {
@@ -24,6 +26,12 @@ export function sanitizeName(raw, fallback = 'Guest') {
     if (typeof raw !== 'string') return fallback;
     const trimmed = raw.trim().replace(/\s+/g, ' ').slice(0, 24);
     return trimmed || fallback;
+}
+
+export function sanitizeToken(raw) {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    return /^[a-zA-Z0-9_-]{8,64}$/.test(trimmed) ? trimmed : null;
 }
 
 export function sanitizeChat(raw) {

@@ -1,6 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
     BUFFER_SAFETY_TIMEOUT_MS,
+    EMPTY_ROOM_GRACE_MS,
+    HOST_RECONNECT_GRACE_MS,
     MAX_ROOM_PEERS,
     ROOM_CODE_LENGTH,
     estimatePositionMs,
@@ -10,6 +12,7 @@ import {
     sanitizeChat,
     sanitizeMedia,
     sanitizeName,
+    sanitizeToken,
 } from './protocol.js';
 
 export class PartyRoom extends DurableObject {
@@ -147,13 +150,23 @@ export class PartyRoom extends DurableObject {
         }
     }
 
-    async syncAlarm() {
+    async syncAlarm(room = this.loadRoom()) {
         let minDeadline = null;
         for (const { peer } of this.getActiveRoomSockets()) {
             if (peer.buffering && Number.isFinite(peer.bufferDeadlineMs)) {
                 if (minDeadline === null || peer.bufferDeadlineMs < minDeadline) {
                     minDeadline = peer.bufferDeadlineMs;
                 }
+            }
+        }
+        if (room?.hostGrace && Number.isFinite(room.hostGrace.deadlineMs)) {
+            if (minDeadline === null || room.hostGrace.deadlineMs < minDeadline) {
+                minDeadline = room.hostGrace.deadlineMs;
+            }
+        }
+        if (room && Number.isFinite(room.emptyExpireAtMs)) {
+            if (minDeadline === null || room.emptyExpireAtMs < minDeadline) {
+                minDeadline = room.emptyExpireAtMs;
             }
         }
         if (minDeadline === null) {
@@ -191,7 +204,7 @@ export class PartyRoom extends DurableObject {
             room.lastActorId = null;
             room.lastEventKind = 'buffer_ready';
             this.saveRoom(room);
-            await this.syncAlarm();
+            await this.syncAlarm(room);
             this.broadcastRoomState(room, {
                 kind: 'buffer_ready',
                 text: 'Everyone ready — resuming playback',
@@ -199,13 +212,16 @@ export class PartyRoom extends DurableObject {
             return;
         }
         this.saveRoom(room);
+        await this.syncAlarm(room);
         this.broadcastRoomState(room, fallbackNotice);
     }
 
     async leaveCurrentRoom(ws, peer, notifyLeft = false) {
         if (!peer || !peer.inRoom) return;
+        const now = Date.now();
         const leftId = peer.id;
         const leftName = peer.name || 'Someone';
+        const leftToken = peer.token || null;
 
         peer.inRoom = false;
         peer.buffering = false;
@@ -213,17 +229,36 @@ export class PartyRoom extends DurableObject {
         this.setPeerAttachment(ws, peer);
 
         if (notifyLeft) {
-            this.sendWs(ws, { type: 'room_left', serverTime: Date.now() });
+            this.sendWs(ws, { type: 'room_left', serverTime: now });
         }
 
         const room = this.loadRoom();
         if (!room) {
-            await this.syncAlarm();
+            await this.syncAlarm(null);
             return;
+        }
+
+        if (notifyLeft && leftToken && room.creatorToken === leftToken) {
+            room.creatorToken = null;
         }
 
         const remaining = this.getActiveRoomSockets(leftId);
         if (remaining.length === 0) {
+            if (!notifyLeft && leftToken) {
+                room.emptyExpireAtMs = now + EMPTY_ROOM_GRACE_MS;
+                if (room.hostId === leftId) {
+                    room.hostGrace = {
+                        id: leftId,
+                        name: leftName,
+                        token: leftToken,
+                        joinedAt: peer.joinedAt,
+                        deadlineMs: now + EMPTY_ROOM_GRACE_MS,
+                    };
+                }
+                this.saveRoom(room);
+                await this.syncAlarm(room);
+                return;
+            }
             this.deleteRoom();
             await this.ctx.storage.deleteAlarm();
             return;
@@ -237,17 +272,28 @@ export class PartyRoom extends DurableObject {
         };
 
         if (room.hostId === leftId) {
-            const nextHost = remaining[0].peer;
-            room.hostId = nextHost.id;
-            notice = {
-                kind: 'host_changed',
-                actorId: nextHost.id,
-                actorName: nextHost.name,
-                text: `${leftName} left — ${nextHost.name} is now host`,
-            };
+            if (!notifyLeft && leftToken) {
+                room.hostGrace = {
+                    id: leftId,
+                    name: leftName,
+                    token: leftToken,
+                    joinedAt: peer.joinedAt,
+                    deadlineMs: now + HOST_RECONNECT_GRACE_MS,
+                };
+                notice = null;
+            } else {
+                const nextHost = remaining[0].peer;
+                room.hostId = nextHost.id;
+                room.hostGrace = null;
+                notice = {
+                    kind: 'host_changed',
+                    actorId: nextHost.id,
+                    actorName: nextHost.name,
+                    text: `${leftName} left — ${nextHost.name} is now host`,
+                };
+            }
         }
 
-        await this.syncAlarm();
         await this.evaluateBufferingConsensus(room, notice);
     }
 
@@ -265,6 +311,7 @@ export class PartyRoom extends DurableObject {
         const peer = {
             id: crypto.randomUUID(),
             name: 'Guest',
+            token: null,
             joinedAt: now,
             buffering: false,
             bufferDeadlineMs: null,
@@ -334,7 +381,9 @@ export class PartyRoom extends DurableObject {
                 }
                 const assigned = normalizeRoomCode(peer.assignedCode);
                 const code = assigned.length === ROOM_CODE_LENGTH ? assigned : generateRoomCode();
+                const token = sanitizeToken(msg.clientToken);
                 peer.name = sanitizeName(msg.name, peer.name || 'Host');
+                peer.token = token;
                 peer.inRoom = true;
                 peer.joinedAt = now;
                 peer.buffering = false;
@@ -343,6 +392,9 @@ export class PartyRoom extends DurableObject {
                 const room = {
                     code,
                     hostId: peer.id,
+                    creatorToken: token,
+                    hostGrace: null,
+                    emptyExpireAtMs: null,
                     createdAt: now,
                     hostOnlyControl: false,
                     seq: 1,
@@ -360,7 +412,7 @@ export class PartyRoom extends DurableObject {
 
                 this.setPeerAttachment(ws, peer);
                 this.saveRoom(room);
-                await this.ctx.storage.deleteAlarm();
+                await this.syncAlarm(room);
 
                 const activePeers = this.getActiveRoomSockets();
                 this.sendWs(ws, {
@@ -374,8 +426,13 @@ export class PartyRoom extends DurableObject {
                 const requestedCode = normalizeRoomCode(msg.code || peer.assignedCode);
                 const room = this.loadRoom();
                 const activePeers = this.getActiveRoomSockets();
+                const withinEmptyGrace = Boolean(
+                    room &&
+                    Number.isFinite(room.emptyExpireAtMs) &&
+                    now <= room.emptyExpireAtMs
+                );
 
-                if (!room || activePeers.length === 0 || !requestedCode || requestedCode !== room.code) {
+                if (!room || (!activePeers.length && !withinEmptyGrace) || !requestedCode || requestedCode !== room.code) {
                     this.sendWs(ws, {
                         type: 'error',
                         code: 'ROOM_NOT_FOUND',
@@ -384,7 +441,31 @@ export class PartyRoom extends DurableObject {
                     return;
                 }
 
-                if (activePeers.length >= MAX_ROOM_PEERS && !peer.inRoom) {
+                const token = sanitizeToken(msg.clientToken);
+                let replacedExisting = false;
+                if (token) {
+                    for (const { ws: oldWs, peer: oldPeer } of activePeers) {
+                        if (oldWs !== ws && oldPeer.token === token) {
+                            replacedExisting = true;
+                            peer.joinedAt = oldPeer.joinedAt || now;
+                            if (room.hostId === oldPeer.id) {
+                                room.hostId = peer.id;
+                            }
+                            oldPeer.inRoom = false;
+                            oldPeer.buffering = false;
+                            oldPeer.bufferDeadlineMs = null;
+                            this.setPeerAttachment(oldWs, oldPeer);
+                            try {
+                                oldWs.close(1000, 'Reconnected on new socket');
+                            } catch {
+                                // ignore closing stale socket
+                            }
+                        }
+                    }
+                }
+
+                const remainingCount = this.getActiveRoomSockets().length;
+                if (remainingCount >= MAX_ROOM_PEERS && !peer.inRoom) {
                     this.sendWs(ws, {
                         type: 'error',
                         code: 'ROOM_FULL',
@@ -394,13 +475,44 @@ export class PartyRoom extends DurableObject {
                 }
 
                 peer.name = sanitizeName(msg.name, peer.name || 'Guest');
+                peer.token = token;
                 peer.inRoom = true;
                 peer.buffering = false;
                 peer.bufferDeadlineMs = null;
+
+                const reclaimedGrace = Boolean(
+                    token &&
+                    room.hostGrace &&
+                    room.hostGrace.token === token &&
+                    now <= room.hostGrace.deadlineMs
+                );
+                const reclaimedCreator = Boolean(
+                    token &&
+                    room.creatorToken &&
+                    room.creatorToken === token &&
+                    room.hostId !== peer.id
+                );
+
+                if (reclaimedGrace) {
+                    peer.joinedAt = room.hostGrace.joinedAt ?? now;
+                    room.hostId = peer.id;
+                    room.hostGrace = null;
+                } else if (remainingCount === 0) {
+                    room.hostId = peer.id;
+                    room.hostGrace = null;
+                } else if (reclaimedCreator) {
+                    room.hostId = peer.id;
+                    room.hostGrace = null;
+                }
+
                 if (!peer.joinedAt) {
                     peer.joinedAt = now;
                 }
+                room.emptyExpireAtMs = null;
+
                 this.setPeerAttachment(ws, peer);
+                this.saveRoom(room);
+                await this.syncAlarm(room);
 
                 const updatedPeers = this.getActiveRoomSockets();
                 this.sendWs(ws, {
@@ -408,12 +520,24 @@ export class PartyRoom extends DurableObject {
                     serverTime: now,
                     room: this.serializeRoom(room, updatedPeers, peer.id),
                 });
-                this.broadcastRoomState(room, {
-                    kind: 'peer_joined',
-                    actorId: peer.id,
-                    actorName: peer.name,
-                    text: `${peer.name} joined the party`,
-                });
+
+                let joinNotice = null;
+                if (reclaimedCreator && !reclaimedGrace) {
+                    joinNotice = {
+                        kind: 'host_changed',
+                        actorId: peer.id,
+                        actorName: peer.name,
+                        text: `${peer.name} reconnected — reclaimed host`,
+                    };
+                } else if (!reclaimedGrace && !replacedExisting && remainingCount > 0) {
+                    joinNotice = {
+                        kind: 'peer_joined',
+                        actorId: peer.id,
+                        actorName: peer.name,
+                        text: `${peer.name} joined the party`,
+                    };
+                }
+                this.broadcastRoomState(room, joinNotice);
                 break;
             }
             case 'leave_room': {
@@ -445,7 +569,7 @@ export class PartyRoom extends DurableObject {
                         resumeAfterBuffer: false,
                     };
                     this.clearAllBuffering(room, this.getActiveRoomSockets());
-                    await this.ctx.storage.deleteAlarm();
+                    await this.syncAlarm(room);
                     room.seq += 1;
                     room.lastActorId = peer.id;
                     room.lastEventKind = 'media_cleared';
@@ -487,7 +611,7 @@ export class PartyRoom extends DurableObject {
                         resumeAfterBuffer: false,
                     };
                     this.clearAllBuffering(room, this.getActiveRoomSockets());
-                    await this.ctx.storage.deleteAlarm();
+                    await this.syncAlarm(room);
                 }
 
                 room.seq += 1;
@@ -555,7 +679,7 @@ export class PartyRoom extends DurableObject {
                 let notice = null;
                 if (action === 'play') {
                     this.clearAllBuffering(room, activePeers);
-                    await this.ctx.storage.deleteAlarm();
+                    await this.syncAlarm(room);
                     const playPos =
                         Number.isFinite(msg.positionMs) && msg.positionMs >= 0
                             ? Math.round(msg.positionMs) + oneWayHostMs
@@ -575,7 +699,7 @@ export class PartyRoom extends DurableObject {
                     };
                 } else if (action === 'pause') {
                     this.clearAllBuffering(room, activePeers);
-                    await this.ctx.storage.deleteAlarm();
+                    await this.syncAlarm(room);
                     room.playback = {
                         status: 'paused',
                         positionMs: requestedPos,
@@ -676,7 +800,7 @@ export class PartyRoom extends DurableObject {
                 if (peer.id !== room.hostId) return;
 
                 this.clearAllBuffering(room, this.getActiveRoomSockets());
-                await this.ctx.storage.deleteAlarm();
+                await this.syncAlarm(room);
 
                 const pos =
                     Number.isFinite(msg.positionMs) && msg.positionMs >= 0
@@ -735,6 +859,50 @@ export class PartyRoom extends DurableObject {
                 }
                 break;
             }
+            case 'transfer_host': {
+                if (!peer.inRoom) return;
+                const room = this.loadRoom();
+                if (!room) return;
+                if (peer.id !== room.hostId) {
+                    this.sendWs(ws, {
+                        type: 'error',
+                        code: 'HOST_ONLY',
+                        message: 'Only the current host can transfer host.',
+                    });
+                    return;
+                }
+
+                const targetId = typeof msg.targetId === 'string' ? msg.targetId.trim() : '';
+                const activePeers = this.getActiveRoomSockets();
+                const targetEntry = activePeers.find(
+                    (entry) => entry.peer.id === targetId && entry.peer.id !== peer.id
+                );
+                if (!targetEntry) {
+                    this.sendWs(ws, {
+                        type: 'error',
+                        code: 'PEER_NOT_FOUND',
+                        message: 'That participant is no longer in the party.',
+                    });
+                    return;
+                }
+
+                room.hostId = targetEntry.peer.id;
+                room.hostGrace = null;
+                room.creatorToken = targetEntry.peer.token || null;
+                room.seq += 1;
+                room.lastActorId = peer.id;
+                room.lastEventKind = 'host_changed';
+                this.saveRoom(room);
+                await this.syncAlarm(room);
+
+                this.broadcastRoomState(room, {
+                    kind: 'host_changed',
+                    actorId: targetEntry.peer.id,
+                    actorName: targetEntry.peer.name,
+                    text: `${peer.name} made ${targetEntry.peer.name} host`,
+                });
+                break;
+            }
             case 'chat_message': {
                 if (!peer.inRoom) return;
                 const room = this.loadRoom();
@@ -774,28 +942,64 @@ export class PartyRoom extends DurableObject {
 
     async alarm() {
         const now = Date.now();
+        const room = this.loadRoom();
+        if (!room) {
+            await this.ctx.storage.deleteAlarm();
+            return;
+        }
+
+        const activePeers = this.getActiveRoomSockets();
+        if (activePeers.length === 0) {
+            if (Number.isFinite(room.emptyExpireAtMs) && room.emptyExpireAtMs <= now) {
+                this.deleteRoom();
+                await this.ctx.storage.deleteAlarm();
+                return;
+            }
+            await this.syncAlarm(room);
+            return;
+        }
+
         let timedOutPeer = null;
-        for (const { ws, peer } of this.getActiveRoomSockets()) {
+        for (const { ws, peer } of activePeers) {
             if (peer.buffering && Number.isFinite(peer.bufferDeadlineMs) && peer.bufferDeadlineMs <= now) {
                 peer.buffering = false;
                 peer.bufferDeadlineMs = null;
                 this.setPeerAttachment(ws, peer);
-                timedOutPeer = peer;
+                if (!timedOutPeer) {
+                    timedOutPeer = peer;
+                }
             }
         }
-        await this.syncAlarm();
 
-        if (timedOutPeer) {
-            const room = this.loadRoom();
-            if (room) {
-                await this.evaluateBufferingConsensus(room, {
-                    kind: 'buffer_timeout',
-                    actorId: timedOutPeer.id,
-                    actorName: timedOutPeer.name,
-                    text: `${timedOutPeer.name} buffer wait timed out — resuming`,
-                });
+        let hostNotice = null;
+        if (room.hostGrace && Number.isFinite(room.hostGrace.deadlineMs) && room.hostGrace.deadlineMs <= now) {
+            const expired = room.hostGrace;
+            room.hostGrace = null;
+            if (room.hostId === expired.id) {
+                const nextHost = activePeers[0].peer;
+                room.hostId = nextHost.id;
+                hostNotice = {
+                    kind: 'host_changed',
+                    actorId: nextHost.id,
+                    actorName: nextHost.name,
+                    text: `${expired.name} left — ${nextHost.name} is now host`,
+                };
             }
         }
+
+        if (timedOutPeer || hostNotice) {
+            const notice = hostNotice || {
+                kind: 'buffer_timeout',
+                actorId: timedOutPeer.id,
+                actorName: timedOutPeer.name,
+                text: `${timedOutPeer.name} buffer wait timed out — resuming`,
+            };
+            await this.evaluateBufferingConsensus(room, notice);
+            return;
+        }
+
+        this.saveRoom(room);
+        await this.syncAlarm(room);
     }
 
     async webSocketClose(ws) {

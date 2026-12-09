@@ -5,6 +5,7 @@ const React = require('react');
 const { useLocation } = require('react-router');
 const classnames = require('classnames');
 const { usePartySync } = require('./PartySyncContext');
+const PartyChatMessages = require('./PartyChatMessages');
 const styles = require('./styles');
 
 const stopKeyPropagation = (event) => {
@@ -37,6 +38,8 @@ const PartySyncDrawer = () => {
         forceSync,
         syncToHost,
         setHostOnlyControl,
+        transferHost,
+        openChatPopup,
         sendChat,
     } = partySync;
 
@@ -281,12 +284,24 @@ const PartySyncDrawer = () => {
                                                 {peer.isHost ? <span className={styles['host-badge']}>HOST</span> : null}
                                                 {peer.id === room.selfId ? <span className={styles['peer-meta']}>(you)</span> : null}
                                             </span>
-                                            <span
-                                                className={classnames(styles['peer-meta'], {
-                                                    [styles['is-buffering']]: peer.buffering,
-                                                })}
-                                            >
-                                                {peer.buffering ? 'Buffering…' : peer.rttMs !== null ? `${peer.rttMs} ms` : 'Ready'}
+                                            <span className={styles['peer-actions']}>
+                                                {room.isHost && !peer.isHost && peer.id !== room.selfId ? (
+                                                    <button
+                                                        type="button"
+                                                        className={styles['mini-btn']}
+                                                        title={`Transfer host to ${peer.name}`}
+                                                        onClick={() => transferHost(peer.id)}
+                                                    >
+                                                        Make Host
+                                                    </button>
+                                                ) : null}
+                                                <span
+                                                    className={classnames(styles['peer-meta'], {
+                                                        [styles['is-buffering']]: peer.buffering,
+                                                    })}
+                                                >
+                                                    {peer.buffering ? 'Buffering…' : peer.rttMs !== null ? `${peer.rttMs} ms` : 'Ready'}
+                                                </span>
                                             </span>
                                         </div>
                                     ))}
@@ -294,31 +309,24 @@ const PartySyncDrawer = () => {
                             </div>
 
                             <form className={styles['chat-card']} onSubmit={handleSendChat}>
-                                <div className={styles['section-label']}>Party Chat</div>
-                                <div className={styles['chat-messages']}>
-                                    {chatMessages.length === 0 ? (
-                                        <div className={styles['chat-empty']}>Say hi to start chatting</div>
-                                    ) : (
-                                        chatMessages.map((msg) => {
-                                            const timeStr = msg.serverTime
-                                                ? new Date(msg.serverTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                                                : '';
-                                            return (
-                                                <div key={msg.id} className={styles['chat-msg']}>
-                                                    <span className={styles['chat-sender']}>
-                                                        {msg.senderName}
-                                                        {msg.isHost ? ' (Host)' : ''}:
-                                                    </span>
-                                                    <span className={styles['chat-text']}>{msg.text}</span>
-                                                    {timeStr ? (
-                                                        <span className={styles['chat-time']}>{timeStr}</span>
-                                                    ) : null}
-                                                </div>
-                                            );
-                                        })
-                                    )}
-                                    <div ref={chatEndRef} />
+                                <div className={styles['section-header-row']}>
+                                    <div className={styles['section-label']}>Party Chat</div>
+                                    {inPlayer ? (
+                                        <button
+                                            type="button"
+                                            className={styles['mini-btn']}
+                                            title="Open compact corner chat pop-up"
+                                            onClick={openChatPopup}
+                                        >
+                                            Pop-up
+                                        </button>
+                                    ) : null}
                                 </div>
+                                <PartyChatMessages
+                                    messages={chatMessages}
+                                    emptyLabel="Say hi to start chatting"
+                                    endRef={chatEndRef}
+                                />
                                 <div className={styles['row']}>
                                     <input
                                         type="text"

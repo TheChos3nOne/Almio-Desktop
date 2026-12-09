@@ -87,6 +87,7 @@ const PartySyncProvider = ({ children }) => {
     const [room, setRoom] = React.useState(client.room);
     const [error, setError] = React.useState(null);
     const [drawerOpen, setDrawerOpen] = React.useState(false);
+    const [chatPopupOpen, setChatPopupOpen] = React.useState(false);
     const [chatMessages, setChatMessages] = React.useState([]);
     const [unreadChatCount, setUnreadChatCount] = React.useState(0);
     const [playerPopups, setPlayerPopups] = React.useState([]);
@@ -94,6 +95,8 @@ const PartySyncProvider = ({ children }) => {
 
     const drawerOpenRef = React.useRef(drawerOpen);
     drawerOpenRef.current = drawerOpen;
+    const chatPopupOpenRef = React.useRef(chatPopupOpen);
+    chatPopupOpenRef.current = chatPopupOpen;
 
     const popupTimersRef = React.useRef([]);
     const popupSeqRef = React.useRef(0);
@@ -129,6 +132,7 @@ const PartySyncProvider = ({ children }) => {
             lastNonPlayerPathRef.current = currentPath || '/';
         }
         if (prevPath.startsWith('/player/') && !location.pathname.startsWith('/player/')) {
+            setChatPopupOpen(false);
             if (client.room?.isHost && client.room?.media) {
                 client.sendMediaChange(null);
             }
@@ -188,10 +192,10 @@ const PartySyncProvider = ({ children }) => {
     }, []);
 
     React.useEffect(() => {
-        if (drawerOpen) {
+        if (drawerOpen || chatPopupOpen) {
             setUnreadChatCount(0);
         }
-    }, [drawerOpen]);
+    }, [drawerOpen, chatPopupOpen]);
 
     React.useEffect(() => {
         const onConnectionState = () => {
@@ -219,6 +223,7 @@ const PartySyncProvider = ({ children }) => {
             if (nextRoom) {
                 setError(null);
             } else {
+                setChatPopupOpen(false);
                 setChatMessages([]);
                 setUnreadChatCount(0);
                 clearPlayerPopups();
@@ -290,7 +295,7 @@ const PartySyncProvider = ({ children }) => {
             };
             setChatMessages((prev) => prev.concat(normalizedMsg).slice(-100));
             const isFromOther = normalizedMsg.senderId !== client.clientId;
-            if (!drawerOpenRef.current) {
+            if (!drawerOpenRef.current && !chatPopupOpenRef.current) {
                 if (isFromOther) {
                     setUnreadChatCount((n) => n + 1);
                 }
@@ -336,11 +341,38 @@ const PartySyncProvider = ({ children }) => {
     }, [client, clearPlayerPopups, pushPlayerPopup]);
 
     const toggleDrawer = React.useCallback(() => {
-        setDrawerOpen((open) => !open);
+        setDrawerOpen((open) => {
+            const next = !open;
+            if (next) {
+                setChatPopupOpen(false);
+            }
+            return next;
+        });
     }, []);
 
     const closeDrawer = React.useCallback(() => {
         setDrawerOpen(false);
+    }, []);
+
+    const openChatPopup = React.useCallback(() => {
+        setDrawerOpen(false);
+        setChatPopupOpen(true);
+        setUnreadChatCount(0);
+    }, []);
+
+    const closeChatPopup = React.useCallback(() => {
+        setChatPopupOpen(false);
+    }, []);
+
+    const toggleChatPopup = React.useCallback(() => {
+        setChatPopupOpen((open) => {
+            const next = !open;
+            if (next) {
+                setDrawerOpen(false);
+                setUnreadChatCount(0);
+            }
+            return next;
+        });
     }, []);
 
     const setServerUrl = React.useCallback((url) => {
@@ -411,6 +443,7 @@ const PartySyncProvider = ({ children }) => {
         });
     }, [client, navigateGuestToMedia]);
     const setHostOnlyControl = React.useCallback((enabled) => client.setHostOnlyControl(enabled), [client]);
+    const transferHost = React.useCallback((peerId) => client.transferHost(peerId), [client]);
     const sendChat = React.useCallback((text) => client.sendChat(text), [client]);
 
     const value = React.useMemo(() => ({
@@ -431,6 +464,10 @@ const PartySyncProvider = ({ children }) => {
         setDrawerOpen,
         toggleDrawer,
         closeDrawer,
+        chatPopupOpen,
+        openChatPopup,
+        closeChatPopup,
+        toggleChatPopup,
         createRoom,
         joinRoom,
         leaveRoom,
@@ -441,6 +478,7 @@ const PartySyncProvider = ({ children }) => {
         syncToHost,
         registerPlayerController,
         setHostOnlyControl,
+        transferHost,
         sendChat,
     }), [
         client,
@@ -459,6 +497,10 @@ const PartySyncProvider = ({ children }) => {
         drawerOpen,
         toggleDrawer,
         closeDrawer,
+        chatPopupOpen,
+        openChatPopup,
+        closeChatPopup,
+        toggleChatPopup,
         createRoom,
         joinRoom,
         leaveRoom,
@@ -469,6 +511,7 @@ const PartySyncProvider = ({ children }) => {
         syncToHost,
         registerPlayerController,
         setHostOnlyControl,
+        transferHost,
         sendChat,
     ]);
 
