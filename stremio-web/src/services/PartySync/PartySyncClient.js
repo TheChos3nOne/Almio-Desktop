@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 const EventEmitter = require('eventemitter3');
+const { computePendingOpTimeoutMs } = require('./syncThresholds');
 
 const STORAGE_KEYS = {
     SERVER_URL: 'almio_partysync_server_url',
@@ -12,7 +13,8 @@ const STORAGE_KEYS = {
 const DEFAULT_SERVER_URL = process.env.PARTYSYNC_SERVER_URL || 'wss://almio-party-sync.almio-partysync.workers.dev';
 const RECONNECT_DELAYS_MS = [600, 1500, 2500];
 const MAX_UNACKED_PINGS = 3;
-const PENDING_OP_TIMEOUT_MS = 2500;
+const CLOCK_SAMPLE_MAX_AGE_MS = 120_000;
+const CLOCK_SAMPLE_WINDOW = 8;
 
 class PartySyncClient extends EventEmitter {
     constructor() {
@@ -28,7 +30,9 @@ class PartySyncClient extends EventEmitter {
         this.clockOffsetMs = 0; // serverTime - clientTime
         this.rttMs = null;
         this._hasClockSample = false;
+        this._clockSamples = [];
         this._pingInterval = null;
+        this._initialPingTimers = [];
         this._reconnectTimer = null;
         this._reconnectAttempts = 0;
         this._unackedPings = 0;
@@ -76,7 +80,7 @@ class PartySyncClient extends EventEmitter {
         this._pendingOpTimer = setTimeout(() => {
             this._pendingPlaybackOps = 0;
             this._pendingOpTimer = null;
-        }, PENDING_OP_TIMEOUT_MS);
+        }, computePendingOpTimeoutMs(this.rttMs));
     }
 
     hasPendingPlaybackOps() {
@@ -209,6 +213,11 @@ class PartySyncClient extends EventEmitter {
                 this.emit('connectionState');
                 this._startPingLoop();
                 this._sendPing();
+                this._initialPingTimers = [250, 500].map((delayMs) => setTimeout(() => {
+                    if (this.ws === ws && this.connected) {
+                        this._sendPing();
+                    }
+                }, delayMs));
 
                 if (this._shouldRejoinOnOpen && this._desiredRoomCode) {
                     this._shouldRejoinOnOpen = false;
@@ -290,6 +299,8 @@ class PartySyncClient extends EventEmitter {
         clearTimeout(this._reconnectTimer);
         this._clearPendingPlaybackOps();
         this._closeSocketSilently();
+        this._clockSamples = [];
+        this._hasClockSample = false;
         this.room = null;
         this.emit('connectionState');
         this.emit('roomChanged', null, null);
@@ -420,6 +431,10 @@ class PartySyncClient extends EventEmitter {
             clearInterval(this._pingInterval);
             this._pingInterval = null;
         }
+        if (this._initialPingTimers.length > 0) {
+            this._initialPingTimers.forEach((timerId) => clearTimeout(timerId));
+            this._initialPingTimers = [];
+        }
     }
 
     _sendPing() {
@@ -440,15 +455,34 @@ class PartySyncClient extends EventEmitter {
                 break;
             case 'pong': {
                 const now = Date.now();
-                const rtt = Math.max(0, now - (msg.clientTime || now));
+                const rawRtt = now - (msg.clientTime || now);
+                const rtt = Math.max(0, Math.min(10_000, Number.isFinite(rawRtt) ? rawRtt : 0));
                 const oneWay = rtt / 2;
                 const sampleOffset = (msg.serverTime || now) + oneWay - now;
                 this.rttMs = this.rttMs === null ? Math.round(rtt) : Math.round(this.rttMs * 0.7 + rtt * 0.3);
+
+                const freshSamples = this._clockSamples.filter((s) => (now - s.ts) <= CLOCK_SAMPLE_MAX_AGE_MS);
+                const prevBestRtt = freshSamples.reduce((min, s) => Math.min(min, s.rtt), Infinity);
+                freshSamples.push({ rtt, offset: sampleOffset, ts: now });
+                this._clockSamples = freshSamples.slice(-CLOCK_SAMPLE_WINDOW);
+
+                let best = this._clockSamples[0];
+                for (let i = 1; i < this._clockSamples.length; i += 1) {
+                    const candidate = this._clockSamples[i];
+                    if (candidate.rtt < best.rtt || (candidate.rtt === best.rtt && candidate.ts > best.ts)) {
+                        best = candidate;
+                    }
+                }
+
                 if (!this._hasClockSample) {
-                    this.clockOffsetMs = sampleOffset;
+                    this.clockOffsetMs = best.offset;
                     this._hasClockSample = true;
-                } else {
-                    this.clockOffsetMs = this.clockOffsetMs * 0.8 + sampleOffset * 0.2;
+                } else if (rtt <= best.rtt * 1.35 + 40) {
+                    if (rtt <= prevBestRtt) {
+                        this.clockOffsetMs = this.clockOffsetMs * 0.5 + best.offset * 0.5;
+                    } else {
+                        this.clockOffsetMs = this.clockOffsetMs * 0.75 + best.offset * 0.25;
+                    }
                 }
                 this.emit('clockSync', { rttMs: this.rttMs, clockOffsetMs: this.clockOffsetMs });
                 break;

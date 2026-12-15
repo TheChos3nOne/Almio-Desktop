@@ -5,15 +5,13 @@ const React = require('react');
 const { useLocation } = require('react-router');
 const { usePartySync } = require('./PartySyncContext');
 const { buildSafeMediaPayload, getMediaIdentityKey } = require('./mediaSanitizer');
+const { computeAdaptiveSyncThresholds } = require('./syncThresholds');
 
 const SUPPRESS_OUTGOING_MS = 1500;
 const HARD_SEEK_SUPPRESS_MS = 2500;
 const GUEST_STARTUP_GRACE_MS = 4000;
 const SEEK_DETECT_DELTA_MS = 2500;
-const HARD_SEEK_DRIFT_MS = 1000;
-const SOFT_RATE_DRIFT_MS = 120;
 const PAUSE_ALIGN_DIFF_MS = 150;
-const BUFFER_TRUE_DEBOUNCE_MS = 450;
 const HEARTBEAT_INTERVAL_MS = 1500;
 
 const usePartySyncPlayer = ({ video, player }) => {
@@ -44,6 +42,7 @@ const usePartySyncPlayer = ({ video, player }) => {
     const guestStartupGuardUntilRef = React.useRef(0);
     const postLoadAlignTimersRef = React.useRef([]);
     const activeNudgeRateRef = React.useRef(null);
+    const lastHardSeekAtRef = React.useRef(0);
     const pendingRemotePausedTargetRef = React.useRef(null);
     const startupGraceAppliedKeyRef = React.useRef(null);
     const prevIsHostRef = React.useRef(Boolean(room?.isHost));
@@ -110,6 +109,7 @@ const usePartySyncPlayer = ({ video, player }) => {
         const shouldBePaused = playback.status !== 'playing';
         const baseRate = Number.isFinite(playback.playbackRate) && playback.playbackRate > 0 ? playback.playbackRate : 1;
         const isHost = Boolean(roomRef.current?.isHost);
+        const { hardSeekDriftMs, softRateDriftMs, hardSeekCooldownMs } = computeAdaptiveSyncThresholds(client.rttMs);
 
         if (shouldBePaused) {
             const shouldTogglePause = forceAlign
@@ -125,6 +125,7 @@ const usePartySyncPlayer = ({ video, player }) => {
             if (diff > PAUSE_ALIGN_DIFF_MS || forceAlign) {
                 suppressSeekUntilRef.current = Math.max(suppressSeekUntilRef.current, Date.now() + HARD_SEEK_SUPPRESS_MS);
                 pausedPositionRef.current = null;
+                lastHardSeekAtRef.current = Date.now();
                 setTime(playback.positionMs);
                 prevTimeRef.current = playback.positionMs;
                 prevTimeTsRef.current = Date.now();
@@ -144,20 +145,23 @@ const usePartySyncPlayer = ({ video, player }) => {
         // Playing: drift correction (seek BEFORE unpausing so playback starts aligned)
         const driftMs = localTime - targetMs;
         const absDrift = Math.abs(driftMs);
+        const nowMs = Date.now();
+        const allowHardSeek = forceAlign || (nowMs - lastHardSeekAtRef.current) >= hardSeekCooldownMs;
 
-        if (absDrift >= HARD_SEEK_DRIFT_MS || forceAlign) {
-            suppressSeekUntilRef.current = Math.max(suppressSeekUntilRef.current, Date.now() + HARD_SEEK_SUPPRESS_MS);
+        if (forceAlign || (absDrift >= hardSeekDriftMs && allowHardSeek)) {
+            suppressSeekUntilRef.current = Math.max(suppressSeekUntilRef.current, nowMs + HARD_SEEK_SUPPRESS_MS);
             pausedPositionRef.current = null;
+            lastHardSeekAtRef.current = nowMs;
             setTime(targetMs);
             prevTimeRef.current = targetMs;
-            prevTimeTsRef.current = Date.now();
+            prevTimeTsRef.current = nowMs;
             activeNudgeRateRef.current = null;
             if (typeof state.playbackSpeed === 'number' && Math.abs(state.playbackSpeed - baseRate) > 0.01) {
-                suppressRateUntilRef.current = Math.max(suppressRateUntilRef.current, Date.now() + SUPPRESS_OUTGOING_MS);
+                suppressRateUntilRef.current = Math.max(suppressRateUntilRef.current, nowMs + SUPPRESS_OUTGOING_MS);
                 setPlaybackSpeed(baseRate);
                 prevRateRef.current = baseRate;
             }
-        } else if (!isHost && driftMs <= -SOFT_RATE_DRIFT_MS && typeof state.playbackSpeed === 'number') {
+        } else if (!isHost && driftMs <= -softRateDriftMs && typeof state.playbackSpeed === 'number') {
             const mag = Math.min(0.08, Math.max(0.04, absDrift / 8000));
             const adjustedRate = Math.min(4, Number((baseRate + mag).toFixed(2)));
             activeNudgeRateRef.current = adjustedRate;
@@ -223,6 +227,7 @@ const usePartySyncPlayer = ({ video, player }) => {
         initialPlaySyncedPathRef.current = null;
         pausedPositionRef.current = null;
         pendingRemotePausedTargetRef.current = null;
+        lastHardSeekAtRef.current = 0;
         guestStartupGuardUntilRef.current = 0;
         clearPostLoadAlignTimers();
         if (!room?.code) {
@@ -558,10 +563,11 @@ const usePartySyncPlayer = ({ video, player }) => {
                 return undefined;
             }
             clearTimeout(bufferTimerRef.current);
+            const { bufferDebounceMs } = computeAdaptiveSyncThresholds(client?.rttMs);
             bufferTimerRef.current = setTimeout(() => {
                 prevBufferingRef.current = true;
                 sendBufferState(true, getLiveTimeMs());
-            }, BUFFER_TRUE_DEBOUNCE_MS);
+            }, bufferDebounceMs);
         } else {
             clearTimeout(bufferTimerRef.current);
             if (prevBufferingRef.current) {

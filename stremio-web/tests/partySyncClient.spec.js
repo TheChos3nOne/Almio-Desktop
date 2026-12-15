@@ -3,6 +3,7 @@
 /* global describe, beforeEach, afterEach, it, expect, jest */
 
 const PartySyncClient = require('../src/services/PartySync/PartySyncClient');
+const { computeAdaptiveSyncThresholds, computePendingOpTimeoutMs } = require('../src/services/PartySync/syncThresholds');
 
 class MockWebSocket {
     static OPEN = 1;
@@ -174,6 +175,75 @@ describe('PartySyncClient', () => {
         expect(client.transferHost('p2')).toBe(true);
         const transferMsg = ws2.sent.find((m) => m.type === 'transfer_host');
         expect(transferMsg).toEqual({ type: 'transfer_host', targetId: 'p2' });
+
+        client.disconnect();
+    });
+
+    it('computes RTT-scaled sync thresholds and pending op timeouts', () => {
+        expect(computeAdaptiveSyncThresholds(null)).toEqual({
+            hardSeekDriftMs: 1000,
+            softRateDriftMs: 120,
+            hardSeekCooldownMs: 4000,
+            bufferDebounceMs: 450,
+        });
+        expect(computeAdaptiveSyncThresholds(120)).toEqual({
+            hardSeekDriftMs: 1000,
+            softRateDriftMs: 120,
+            hardSeekCooldownMs: 4000,
+            bufferDebounceMs: 450,
+        });
+        expect(computeAdaptiveSyncThresholds(700)).toEqual({
+            hardSeekDriftMs: 1750,
+            softRateDriftMs: 370,
+            hardSeekCooldownMs: 5500,
+            bufferDebounceMs: 950,
+        });
+        expect(computeAdaptiveSyncThresholds(3000)).toEqual({
+            hardSeekDriftMs: 3000,
+            softRateDriftMs: 600,
+            hardSeekCooldownMs: 10000,
+            bufferDebounceMs: 1500,
+        });
+
+        expect(computePendingOpTimeoutMs(50)).toBe(2500);
+        expect(computePendingOpTimeoutMs(700)).toBe(3300);
+        expect(computePendingOpTimeoutMs(3000)).toBe(8000);
+    });
+
+    it('rejects high-RTT pong spikes while blending low-RTT clock offset updates', async () => {
+        jest.setSystemTime(1_000_000);
+        const client = new PartySyncClient();
+        const connectPromise = client.connect('wss://example.com');
+        const ws = MockWebSocket.instances[0];
+        ws.open();
+        await connectPromise;
+
+        // Baseline 80ms RTT pong: clientTime = now - 80, serverTime = now + 1000 - 40 => sampleOffset = 1000
+        jest.setSystemTime(1_001_000);
+        ws.receive({
+            type: 'pong',
+            clientTime: 1_001_000 - 80,
+            serverTime: 1_001_000 + 1000 - 40,
+        });
+        expect(client.clockOffsetMs).toBe(1000);
+
+        // Jitter spike 1200ms RTT pong (> 80 * 1.35 + 40) with skewed serverTime must NOT drag clockOffsetMs
+        jest.setSystemTime(1_002_000);
+        ws.receive({
+            type: 'pong',
+            clientTime: 1_002_000 - 1200,
+            serverTime: 1_002_000 + 5000 - 600,
+        });
+        expect(client.clockOffsetMs).toBe(1000);
+
+        // Lower-RTT 50ms pong with true offset 1040 improves clockOffsetMs smoothly (50/50 blend -> 1020)
+        jest.setSystemTime(1_003_000);
+        ws.receive({
+            type: 'pong',
+            clientTime: 1_003_000 - 50,
+            serverTime: 1_003_000 + 1040 - 25,
+        });
+        expect(client.clockOffsetMs).toBe(1020);
 
         client.disconnect();
     });
