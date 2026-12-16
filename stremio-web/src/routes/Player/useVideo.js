@@ -12,6 +12,7 @@ const useVideo = () => {
 
     const [state, setState] = React.useState({
         manifest: null,
+        loaded: false,
         stream: null,
         paused: null,
         time: null,
@@ -62,20 +63,36 @@ const useVideo = () => {
         }
     }, []);
 
+    const resetTransientState = React.useCallback(() => {
+        setState((prev) => ({
+            ...prev,
+            loaded: false,
+            stream: null,
+            paused: null,
+            time: null,
+            duration: null,
+            live: null,
+            buffering: null,
+            buffered: null,
+        }));
+    }, []);
+
     const load = React.useCallback((args, options) => {
+        resetTransientState();
         dispatch({
             type: 'command',
             commandName: 'load',
             commandArgs: args
         }, options);
-    }, [dispatch]);
+    }, [dispatch, resetTransientState]);
 
     const unload = React.useCallback(() => {
         dispatch({
             type: 'command',
             commandName: 'unload',
         });
-    }, [dispatch]);
+        resetTransientState();
+    }, [dispatch, resetTransientState]);
 
     const addExtraSubtitlesTracks = React.useCallback((tracks) => {
         dispatch({

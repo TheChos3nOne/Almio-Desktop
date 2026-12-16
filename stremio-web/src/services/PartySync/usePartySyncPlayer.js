@@ -5,7 +5,11 @@ const React = require('react');
 const { useLocation } = require('react-router');
 const { usePartySync } = require('./PartySyncContext');
 const { buildSafeMediaPayload, getMediaIdentityKey } = require('./mediaSanitizer');
-const { computeAdaptiveSyncThresholds } = require('./syncThresholds');
+const {
+    computeAdaptiveSyncThresholds,
+    shouldReconcileSelfEcho,
+    shouldAdoptHostInitialPlay,
+} = require('./syncThresholds');
 
 const SUPPRESS_OUTGOING_MS = 1500;
 const HARD_SEEK_SUPPRESS_MS = 2500;
@@ -14,7 +18,7 @@ const SEEK_DETECT_DELTA_MS = 2500;
 const PAUSE_ALIGN_DIFF_MS = 150;
 const HEARTBEAT_INTERVAL_MS = 1500;
 
-const usePartySyncPlayer = ({ video, player }) => {
+const usePartySyncPlayer = ({ video, player, isCurrentStreamLoaded }) => {
     const partySync = usePartySync();
     const location = useLocation();
     const room = partySync?.room || null;
@@ -63,10 +67,15 @@ const usePartySyncPlayer = ({ video, player }) => {
     roomRef.current = room;
 
     const locationPath = `${location.pathname}${location.search}`;
-    const streamLoaded =
-        Boolean(video.state.manifest) &&
-        video.state.loaded === true &&
-        Number.isFinite(video.state.time);
+    const streamLoaded = typeof isCurrentStreamLoaded === 'boolean'
+        ? isCurrentStreamLoaded
+        : (
+            Boolean(video.state.manifest) &&
+            video.state.loaded === true &&
+            Number.isFinite(video.state.time)
+        );
+    const streamLoadedRef = React.useRef(streamLoaded);
+    streamLoadedRef.current = streamLoaded;
 
     React.useEffect(() => {
         lastTimeUpdateTsRef.current = Date.now();
@@ -267,8 +276,8 @@ const usePartySyncPlayer = ({ video, player }) => {
             const targetRoom = rejoinedRoom || client.room || roomRef.current;
             if (
                 targetRoom?.playback &&
+                streamLoadedRef.current &&
                 videoStateRef.current.manifest &&
-                videoStateRef.current.loaded === true &&
                 Number.isFinite(videoStateRef.current.time)
             ) {
                 const localPaused = videoStateRef.current.paused;
@@ -351,7 +360,13 @@ const usePartySyncPlayer = ({ video, player }) => {
             const pendingOps = client?.hasPendingPlaybackOps?.() || false;
             const localPaused = videoStateRef.current.paused;
             const remotePaused = latestPlayback.status !== 'playing';
-            if (pendingOps || typeof localPaused !== 'boolean' || localPaused === remotePaused) {
+            if (!shouldReconcileSelfEcho({
+                isHost: currentRoom.isHost,
+                eventKind,
+                hasPendingOps: pendingOps,
+                localPaused,
+                remotePaused,
+            })) {
                 return;
             }
         }
@@ -388,13 +403,15 @@ const usePartySyncPlayer = ({ video, player }) => {
     // 2b. Host initial-play adoption: let Host's stream start playing naturally and broadcast initial play position
     React.useEffect(() => {
         if (
-            !room?.code ||
-            !room.isHost ||
-            !streamLoaded ||
             !sendPlaybackEvent ||
-            video.state.paused !== false ||
-            room.playback?.status !== 'paused' ||
-            initialPlaySyncedPathRef.current === locationPath
+            !shouldAdoptHostInitialPlay({
+                isHost: room?.isHost,
+                streamLoaded,
+                localPaused: video.state.paused,
+                roomPlaybackStatus: room?.playback?.status,
+                lastEventKind: room?.lastEventKind,
+                alreadySynced: initialPlaySyncedPathRef.current === locationPath,
+            })
         ) {
             return;
         }
@@ -404,6 +421,7 @@ const usePartySyncPlayer = ({ video, player }) => {
         room?.code,
         room?.isHost,
         room?.playback?.status,
+        room?.lastEventKind,
         locationPath,
         streamLoaded,
         video.state.paused,

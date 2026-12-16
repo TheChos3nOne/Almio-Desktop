@@ -1,7 +1,7 @@
 // Copyright (C) 2017-2023 Smart code 203358507
 
 const React = require('react');
-const { useParams, useNavigate } = require('react-router');
+const { useParams, useNavigate, useLocation } = require('react-router');
 const { useSearchParams } = require('react-router-dom');
 const classnames = require('classnames');
 const debounce = require('lodash.debounce');
@@ -9,6 +9,7 @@ const { useTranslation } = require('react-i18next');
 const { default: useRouteFocused } = require('stremio/common/useRouteFocused');
 const { useCore } = require('stremio/core');
 const { useServices, useGamepad, usePartySync, usePartySyncPlayer } = require('stremio/services');
+const { shouldReportPlaybackTime } = require('stremio/services/PartySync/syncThresholds');
 const { useContentGamepadNavigation } = require('stremio/services/GamepadNavigation');
 const { useSettings, useProfile, useFullscreen, useBinaryState, useToast, useStreamingServer, withCoreSuspender, usePlatform, useShortcut, getKeyboardShortcutKey, getKeyboardShortcutKeys, useDiscord, EMPTY_DISCORD_TIMESTAMPS, getPlaybackDiscordActivity, useMediaQuery } = require('stremio/common');
 const { EPG_PLAYER_NOW_REFRESH_INTERVAL, getEpgTimeRange, useLiveRefresh } = require('stremio/common/EPG');
@@ -66,6 +67,13 @@ const Player = () => {
         videoId
     }), [stream, streamTransportUrl, metaTransportUrl, type, id, videoId]);
     const [queryParams] = useSearchParams();
+    const location = useLocation();
+    const locationPath = `${location.pathname}${location.search}`;
+    const locationPathRef = React.useRef(locationPath);
+    locationPathRef.current = locationPath;
+    const [loadedContext, setLoadedContext] = React.useState({ path: null, selected: null });
+    const loadedContextRef = React.useRef(loadedContext);
+    loadedContextRef.current = loadedContext;
     const navigate = useNavigate();
     const goBack = useGoBack();
     const { t } = useTranslation();
@@ -152,10 +160,18 @@ const Player = () => {
                 nextVideoRemainingTime <= settings.nextVideoNotificationDuration));
     const [sideDrawerOpen, , closeSideDrawer, toggleSideDrawer] = useBinaryState(false);
     const [buttonsMenuOpen, , closeButtonsMenu, toggleButtonsMenu] = useBinaryState(false);
+    const isCurrentStreamLoaded = Boolean(
+        loadedContext.path === locationPath &&
+        loadedContext.selected !== null &&
+        loadedContext.selected === player.selected &&
+        video.state.manifest &&
+        video.state.loaded === true &&
+        Number.isFinite(video.state.time)
+    );
     const partySync = usePartySync();
     const partySyncRef = React.useRef(partySync);
     partySyncRef.current = partySync;
-    usePartySyncPlayer({ video, player });
+    usePartySyncPlayer({ video, player, isCurrentStreamLoaded });
     const partySyncDrawerOpen = Boolean(partySync?.drawerOpen);
     const isVisitorPlaybackLocked = Boolean(partySync?.room && !partySync.room.isHost && partySync.room.hostOnlyControl);
     const lastHostOnlyToastTsRef = React.useRef(0);
@@ -317,6 +333,9 @@ const Player = () => {
     }, [navigate, goBack]);
 
     const onEnded = React.useCallback(() => {
+        if (loadedContextRef.current.path !== locationPathRef.current || loadedContextRef.current.selected !== player.selected) {
+            return;
+        }
         ended();
 
         if (isEpg) {
@@ -331,7 +350,7 @@ const Player = () => {
         } else {
             goBack();
         }
-    }, [isEpg, player.nextVideo, profile.settings.bingeWatching, handleNextVideoNavigation, ended, nextVideo, goBack]);
+    }, [isEpg, player.selected, player.nextVideo, profile.settings.bingeWatching, handleNextVideoNavigation, ended, nextVideo, goBack]);
 
     const onError = React.useCallback((error) => {
         console.error('Player', error);
@@ -664,6 +683,7 @@ const Player = () => {
     React.useEffect(() => {
         setError(null);
         cancelKeyboardSeek();
+        setLoadedContext({ path: null, selected: null });
         video.unload();
 
         if (player.selected && player.stream?.type === 'Ready' && streamingServer.settings?.type !== 'Loading' && !waitingForTorrentEpisode) {
@@ -683,6 +703,7 @@ const Player = () => {
                         0
                 );
 
+            setLoadedContext({ path: locationPathRef.current, selected: player.selected });
             video.load({
                 stream: {
                     ...player.stream.content,
@@ -715,8 +736,16 @@ const Player = () => {
     }, [streamingServer.baseUrl, player.selected, player.stream, streamSubtitles, forceTranscoding, casting, cancelKeyboardSeek, waitingForTorrentEpisode]);
 
     React.useEffect(() => {
-        !seeking && timeChanged(video.state.time, video.state.duration, video.state.manifest?.name);
-    }, [video.state.time, video.state.duration, video.state.manifest, seeking]);
+        if (shouldReportPlaybackTime({
+            isCurrentStreamLoaded,
+            seeking,
+            livePlayback,
+            time: video.state.time,
+            duration: video.state.duration,
+        })) {
+            timeChanged(video.state.time, video.state.duration, video.state.manifest?.name);
+        }
+    }, [video.state.time, video.state.duration, video.state.manifest, seeking, isCurrentStreamLoaded, livePlayback, timeChanged]);
 
     React.useEffect(() => {
         if (playingOnExternalDevice.current && video.state.paused === false) {

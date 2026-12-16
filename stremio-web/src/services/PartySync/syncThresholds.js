@@ -23,6 +23,40 @@ const computePendingOpTimeoutMs = (rttMs) => {
     return Math.min(8000, Math.max(BASE_PENDING_OP_TIMEOUT_MS, Math.round(safeRtt * 3 + 1200)));
 };
 
+const shouldReconcileSelfEcho = ({ isHost, eventKind, hasPendingOps, localPaused, remotePaused }) => {
+    if (hasPendingOps || typeof localPaused !== 'boolean' || localPaused === remotePaused) {
+        return false;
+    }
+    if (isHost && eventKind === 'media_change') {
+        return false;
+    }
+    return true;
+};
+
+const shouldAdoptHostInitialPlay = ({
+    isHost,
+    streamLoaded,
+    localPaused,
+    roomPlaybackStatus,
+    lastEventKind,
+    alreadySynced,
+}) => {
+    if (!isHost || !streamLoaded || localPaused !== false || roomPlaybackStatus !== 'paused' || alreadySynced) {
+        return false;
+    }
+    return lastEventKind === 'media_change' || lastEventKind === 'room_created';
+};
+
+const shouldReportPlaybackTime = ({ isCurrentStreamLoaded, seeking, livePlayback, time, duration }) => {
+    if (!isCurrentStreamLoaded || seeking || typeof time !== 'number' || !Number.isFinite(time)) {
+        return false;
+    }
+    if (!livePlayback && (typeof duration !== 'number' || !Number.isFinite(duration) || duration <= 0)) {
+        return false;
+    }
+    return true;
+};
+
 module.exports = {
     BASE_HARD_SEEK_DRIFT_MS,
     BASE_SOFT_RATE_DRIFT_MS,
@@ -31,4 +65,7 @@ module.exports = {
     BASE_PENDING_OP_TIMEOUT_MS,
     computeAdaptiveSyncThresholds,
     computePendingOpTimeoutMs,
+    shouldReconcileSelfEcho,
+    shouldAdoptHostInitialPlay,
+    shouldReportPlaybackTime,
 };

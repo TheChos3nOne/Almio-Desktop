@@ -3,7 +3,13 @@
 /* global describe, beforeEach, afterEach, it, expect, jest */
 
 const PartySyncClient = require('../src/services/PartySync/PartySyncClient');
-const { computeAdaptiveSyncThresholds, computePendingOpTimeoutMs } = require('../src/services/PartySync/syncThresholds');
+const {
+    computeAdaptiveSyncThresholds,
+    computePendingOpTimeoutMs,
+    shouldReconcileSelfEcho,
+    shouldAdoptHostInitialPlay,
+    shouldReportPlaybackTime,
+} = require('../src/services/PartySync/syncThresholds');
 
 class MockWebSocket {
     static OPEN = 1;
@@ -246,5 +252,84 @@ describe('PartySyncClient', () => {
         expect(client.clockOffsetMs).toBe(1020);
 
         client.disconnect();
+    });
+
+    it('skips host media_change self-echo and adopts initial play cleanly', () => {
+        expect(shouldReconcileSelfEcho({
+            isHost: true,
+            eventKind: 'media_change',
+            hasPendingOps: false,
+            localPaused: false,
+            remotePaused: true,
+        })).toBe(false);
+        expect(shouldReconcileSelfEcho({
+            isHost: true,
+            eventKind: 'pause',
+            hasPendingOps: false,
+            localPaused: false,
+            remotePaused: true,
+        })).toBe(true);
+        expect(shouldReconcileSelfEcho({
+            isHost: true,
+            eventKind: 'play',
+            hasPendingOps: true,
+            localPaused: false,
+            remotePaused: true,
+        })).toBe(false);
+
+        expect(shouldAdoptHostInitialPlay({
+            isHost: true,
+            streamLoaded: true,
+            localPaused: false,
+            roomPlaybackStatus: 'paused',
+            lastEventKind: 'media_change',
+            alreadySynced: false,
+        })).toBe(true);
+        expect(shouldAdoptHostInitialPlay({
+            isHost: true,
+            streamLoaded: true,
+            localPaused: false,
+            roomPlaybackStatus: 'paused',
+            lastEventKind: 'pause',
+            alreadySynced: false,
+        })).toBe(false);
+    });
+
+    it('blocks timeChanged reporting before duration is valid on non-live streams', () => {
+        expect(shouldReportPlaybackTime({
+            isCurrentStreamLoaded: false,
+            seeking: false,
+            livePlayback: false,
+            time: 1000,
+            duration: 120000,
+        })).toBe(false);
+        expect(shouldReportPlaybackTime({
+            isCurrentStreamLoaded: true,
+            seeking: false,
+            livePlayback: false,
+            time: 1500,
+            duration: null,
+        })).toBe(false);
+        expect(shouldReportPlaybackTime({
+            isCurrentStreamLoaded: true,
+            seeking: false,
+            livePlayback: false,
+            time: 1500,
+            duration: 0,
+        })).toBe(false);
+        expect(shouldReportPlaybackTime({
+            isCurrentStreamLoaded: true,
+            seeking: false,
+            livePlayback: true,
+            time: 1500,
+            duration: null,
+        })).toBe(true);
+        expect(shouldReportPlaybackTime({
+            isCurrentStreamLoaded: true,
+            seeking: false,
+            livePlayback: false,
+            time: 1500,
+            duration: 120000,
+        })).toBe(true);
     });
 });
